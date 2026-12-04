@@ -19,7 +19,7 @@ Based on some initial code and idea from Andreas Mikula.
 1) Launch the app on a device on the same network as the TEF6686_ESP32 receiver.  
 2) Enter the receiver IP (port 7373 RDS Spy mode) and tap **Start**.  
 3) Switch to **Capture** to view incoming hex blocks and **Decode** for parsed services.  
-4) Stop capture, then tap **Save** to write a timestamped `.spy` log.
+4) Stop capture, then tap **Save** to write a timestamped `.spy` log. Tap **Open logs folder** to browse saved `.spy` files in the app.
 
 ## Logging behavior
 - The decoder processes every received frame, while the capture log omits consecutive identical frames to avoid duplicate rows.

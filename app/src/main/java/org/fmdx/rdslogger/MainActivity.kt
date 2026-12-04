@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
                         if (uiState.isRunning) viewModel.stop() else viewModel.start(uiState.ipAddress)
                     },
                     onSave = { viewModel.saveToFile(applicationContext) },
+                    onOpenLogs = { viewModel.loadSavedLogs(applicationContext) },
                     onClear = viewModel::clearLines,
                     onQuit = { finish() }
                 )

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,8 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
@@ -75,6 +79,7 @@ fun MainScreen(
     onIpChange: (String) -> Unit,
     onToggleConnection: () -> Unit,
     onSave: () -> Unit,
+    onOpenLogs: () -> Unit,
     onClear: () -> Unit,
     onQuit: () -> Unit,
     modifier: Modifier = Modifier
@@ -83,6 +88,7 @@ fun MainScreen(
     val listState = rememberLazyListState()
     var showAbout by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
+    var showSavedLogs by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(state.lines.size) {
@@ -215,6 +221,18 @@ fun MainScreen(
                         Text("Quit")
                     }
                 }
+                OutlinedButton(
+                    onClick = {
+                        showSavedLogs = true
+                        onOpenLogs()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.isSaving
+                ) {
+                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open logs folder")
+                }
             }
 
             when (selectedTab) {
@@ -235,6 +253,47 @@ fun MainScreen(
     if (showHelp) {
         BackHandler { showHelp = false }
         HelpScreen(onBack = { showHelp = false })
+    }
+
+    if (showSavedLogs) {
+        BackHandler { showSavedLogs = false }
+        AlertDialog(
+            onDismissRequest = { showSavedLogs = false },
+            title = { Text("Saved logs") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = state.savedLogDirectory,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    when {
+                        state.isLoadingSavedLogs -> CircularProgressIndicator(
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                        state.savedLogs.isEmpty() -> Text("No saved logs found.")
+                        else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                            items(state.savedLogs, key = { it.name }) { log ->
+                                ListItem(
+                                    headlineContent = { Text(log.name) },
+                                    supportingContent = {
+                                        Text("${log.sizeBytes} bytes")
+                                    }
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSavedLogs = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 
@@ -600,6 +659,7 @@ private fun MainScreenPreview() {
             onIpChange = {},
             onToggleConnection = {},
             onSave = {},
+            onOpenLogs = {},
             onClear = {},
             onQuit = {}
         )

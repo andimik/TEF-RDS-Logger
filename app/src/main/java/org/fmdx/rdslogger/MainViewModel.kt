@@ -34,9 +34,18 @@ data class UiState(
     val ipAddress: String = "",
     val isRunning: Boolean = false,
     val isSaving: Boolean = false,
+    val isLoadingSavedLogs: Boolean = false,
     val lines: List<String> = emptyList(),
     val totalLines: Int = 0,
-    val decodedServices: List<RdsSnapshot> = emptyList()
+    val decodedServices: List<RdsSnapshot> = emptyList(),
+    val savedLogDirectory: String = "",
+    val savedLogs: List<SavedLogInfo> = emptyList()
+)
+
+data class SavedLogInfo(
+    val name: String,
+    val sizeBytes: Long,
+    val lastModified: Long
 )
 
 sealed interface UiEvent {
@@ -112,7 +121,7 @@ class MainViewModel : ViewModel() {
         _uiState.update { it.copy(isSaving = true) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+            val directory = logDirectory(context)
             val fileName = buildFileName(allSnapshot)
             val file = File(directory, fileName)
 
@@ -128,6 +137,44 @@ class MainViewModel : ViewModel() {
             }
         }
     }
+
+    fun loadSavedLogs(context: Context) {
+        val directory = logDirectory(context)
+        _uiState.update {
+            it.copy(
+                isLoadingSavedLogs = true,
+                savedLogDirectory = directory.absolutePath,
+                savedLogs = emptyList()
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val logs = try {
+                listSavedLogs(directory)
+            } catch (_: SecurityException) {
+                null
+            }
+            if (logs == null) {
+                _uiState.update { it.copy(isLoadingSavedLogs = false) }
+                sendMessage("Unable to read saved logs")
+            } else {
+                _uiState.update { it.copy(isLoadingSavedLogs = false, savedLogs = logs) }
+            }
+        }
+    }
+
+    @VisibleForTesting
+    internal fun listSavedLogs(directory: File): List<SavedLogInfo>? {
+        if (!directory.exists()) return emptyList()
+        val files = directory.listFiles() ?: return null
+        return files
+            .filter { it.isFile && it.extension.equals("spy", ignoreCase = true) }
+            .map { SavedLogInfo(it.name, it.length(), it.lastModified()) }
+            .sortedByDescending { it.lastModified }
+    }
+
+    private fun logDirectory(context: Context): File =
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
 
     private fun appendLine(formattedLine: String) {
         val timestamp = ZonedDateTime.now(ZoneId.systemDefault()).format(timestampFormatter)

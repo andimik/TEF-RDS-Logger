@@ -1,5 +1,7 @@
 package org.fmdx.rdslogger
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,6 +67,29 @@ class MainViewModelTest {
         val state = viewModel.uiState.value
         assertEquals(1002, state.totalLines)
         assertEquals(1000, state.lines.size)
+    }
+
+    @Test
+    fun listSavedLogs_includesSpyFilesSortedNewestFirst() {
+        val directory = Files.createTempDirectory("saved-logs").toFile()
+        try {
+            File(directory, "older.spy").apply {
+                writeText("old")
+                setLastModified(1_000L)
+            }
+            File(directory, "notes.txt").writeText("not a log")
+            val newerLog = File(directory, "newer.SPY").apply {
+                writeText("new")
+                setLastModified(2_000L)
+            }
+
+            val logs = requireNotNull(viewModel.listSavedLogs(directory))
+
+            assertEquals(listOf("newer.SPY", "older.spy"), logs.map { it.name })
+            assertEquals(3L, logs.last().sizeBytes)
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test
