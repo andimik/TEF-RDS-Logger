@@ -7,7 +7,7 @@ Reference for the TEF6686_ESP32 firmware that runs on the ESP32 tuner and expose
 - **Transport**: TCP 7373 (Wi‑Fi) or USB serial (115200 baud).
 - **Handshake**: send `?F\n` (or `*F\n`) to enter RDS Spy mode.
 - **Tuning command**: `<freq10>*F\n` where `<freq10>` is frequency in 10 kHz units (e.g., `10170*F`).
-- **RDS stream**: RDS Spy text `G:\r\nAAAA BBBB CCCC DDDD\r\n\r\n` (errors as `----`; RESET marker available).
+- **RDS stream**: RDS Spy text `G:\r\nAAAA BBBB CCCC DDDD\r\n\r\n` (CRC-failed blocks appear as `----`; RESET marker available). RDS Spy does not include separate quality bytes.
 - **Extra commands**: XDRGTK USB/TCP (`x`, `s`, `S...`, logbook `l/L`); EQ/IMS info via `Gxy` in XDRGTK mode.
 - **Auth**: None in RDS Spy; XDRGTK mode can be passworded.
 
@@ -29,6 +29,7 @@ Reference for the TEF6686_ESP32 firmware that runs on the ESP32 tuner and expose
 - **Handshake**: send `?F\n` (or `*F\n`) once to enter RDS Spy mode.
 - **Tune (client → TEF)**: `<freq10>*F\n` where `<freq10>` is frequency in 10 kHz units. Examples: `10170*F\n` = 101.70 MHz; `09870*F\n` = 98.70 MHz. Switches to FM band, clears RDS, updates display.
 - **RDS frames (TEF → client)**: `G:\r\nAAAA BBBB CCCC DDDD\r\n\r\n` (errors as `----`). Reset marker: `G:\r\nRESET-------\r\n\r\n`.
+- RDS Spy frames contain no quality bytes. The app can only calculate CRC block-error rate from the number of `----` blocks in received groups; this is not a bit error rate (BER).
 
 ### Mode: USB serial (RDS Spy and XDRGTK)
 - **Baud**: typically 115200 8N1.
@@ -37,7 +38,7 @@ Reference for the TEF6686_ESP32 firmware that runs on the ESP32 tuner and expose
 - **Status dump**: `s\n` → replies multi-line keys: `r:` (result), `v:` (version), `m:` (#presets), `s:` (preset sentinel), `o:` (converter offset), `a:` (LW/SW range), `f:` (FM min/max), then preset lines `<index>,<freq>,<band>,<bw>,<ms>,<pi>,<ps>`.
 - **Preset write**: `S<pos>,<freq>,<bw>,<ms>,<pi>,<ps>\n` → writes EEPROM; replies `S:<errorMask>` (bit 7 set on success, lower bits indicate validation errors).
 - **Logbook dump**: `l\n` or `L\n` → streams CSV logbook.
-- **XDRGTK TCP (alt mode)**: with salted password handshake; after auth, TEF sends `o1,0` and `Gxy`, accepts XDRGTK commands (not fully listed in source) and outputs RDS in “R” framed format. Not used by TEF RDS Logger today.
+- **XDRGTK TCP (alt mode)**: with salted password handshake; after auth, TEF sends `o1,0` and `Gxy`, accepts XDRGTK commands (not fully listed in source) and outputs RDS in “R” framed format. That frame includes B/C/D plus one packed error-status byte (two hex digits), not two quality bytes. Not used by TEF RDS Logger today.
 
 ## Python examples
 

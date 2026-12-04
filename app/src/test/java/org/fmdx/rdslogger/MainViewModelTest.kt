@@ -41,6 +41,30 @@ class MainViewModelTest {
     }
 
     @Test
+    fun handleIncomingPayload_countsCrcErrorsIncludingSuppressedDuplicateGroups() {
+        val group = "1A2B----5E6F7A7B"
+        viewModel.handleIncomingPayload("G:\n$group\n")
+        viewModel.handleIncomingPayload("G:\n$group\n")
+
+        val state = viewModel.uiState.value
+        assertEquals(8L, state.receivedBlockCount)
+        assertEquals(2L, state.errorBlockCount)
+        assertEquals(1, state.totalLines)
+
+        viewModel.handleIncomingPayload("G:\nRESET-------\n")
+        assertEquals(0L, viewModel.uiState.value.receivedBlockCount)
+        assertEquals(0L, viewModel.uiState.value.errorBlockCount)
+    }
+
+    @Test
+    fun handleIncomingPayload_ignoresMalformedBlockMarkers() {
+        viewModel.handleIncomingPayload("G:\n1A2B3C4D5E6F7A--\n")
+
+        assertEquals(0L, viewModel.uiState.value.receivedBlockCount)
+        assertEquals(0L, viewModel.uiState.value.errorBlockCount)
+    }
+
+    @Test
     fun handleIncomingPayload_suppressesOnlyConsecutiveDuplicateLogLines() {
         val firstFrame = "1A2B3C4D5E6F7A7B"
         val otherFrame = "1A2B3C4D5E6F7A7C"

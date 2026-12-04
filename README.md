@@ -24,5 +24,6 @@ Based on some initial code and idea from Andreas Mikula.
 ## Logging behavior
 - The decoder processes every received frame, while the capture log omits consecutive identical frames to avoid duplicate rows.
 - The UI shows the latest 1,000 logged lines for readability.
+- Capture shows a CRC block-error rate from `----` blocks in received RDS Spy groups. This is not a bit error rate (BER); the RDS Spy protocol does not provide bit-level quality data.
 - Saving writes the full session to a `.spy` file (no truncation) in the shared `Download/TEF RDS Logger` folder on Android 10 and newer, with a timestamped name like `<pi-or-rds>_YYYYMMDD_HHmmss.spy`. Older Android versions keep logs in the app-specific Downloads directory.
 - Clearing or starting a new session resets the in-memory log and decode state.

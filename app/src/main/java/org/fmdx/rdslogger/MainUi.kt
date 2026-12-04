@@ -71,6 +71,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.LocalUriHandler
 import org.fmdx.rdslogger.ui.theme.TefRdsLoggerTheme
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -503,6 +504,28 @@ private fun CaptureCard(state: UiState, listState: LazyListState) {
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
+            val errorRate = if (state.receivedBlockCount == 0L) {
+                "—"
+            } else {
+                val percent = state.errorBlockCount * 100.0 / state.receivedBlockCount
+                String.format(Locale.getDefault(), "%.1f%%", percent)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CRC block error rate",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
+                    text = errorRate,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
             if (state.lines.isEmpty()) {
                 Text(
                     text = "Waiting for RDS groups…",

@@ -40,6 +40,8 @@ data class UiState(
     val isLoadingSavedLogs: Boolean = false,
     val lines: List<String> = emptyList(),
     val totalLines: Int = 0,
+    val receivedBlockCount: Long = 0,
+    val errorBlockCount: Long = 0,
     val decodedServices: List<RdsSnapshot> = emptyList(),
     val savedLogDirectory: String = "",
     val savedLogs: List<SavedLogInfo> = emptyList()
@@ -69,7 +71,7 @@ class MainViewModel : ViewModel() {
     private var lastLoggedFrame: String? = null
     private val rdsDecoder = RdsDecoder()
 
-    private val hexLineRegex = Regex("^[0-9a-fA-F-]{16}$")
+    private val rdsSpyDataRegex = Regex("^(?:[0-9a-fA-F]{4}|----){4}$")
     private val timestampFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss", Locale.getDefault())
     private val filenameFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.getDefault())
     private val tefWifiPort = 7373
@@ -108,7 +110,14 @@ class MainViewModel : ViewModel() {
             allLines.clear()
             lastLoggedFrame = null
         }
-        _uiState.update { it.copy(lines = emptyList(), totalLines = 0) }
+        _uiState.update {
+            it.copy(
+                lines = emptyList(),
+                totalLines = 0,
+                receivedBlockCount = 0,
+                errorBlockCount = 0
+            )
+        }
     }
 
     fun saveToFile(context: Context) {
@@ -285,7 +294,15 @@ class MainViewModel : ViewModel() {
             lastLoggedFrame = null
         }
         rdsDecoder.reset()
-        _uiState.update { it.copy(lines = emptyList(), totalLines = 0, decodedServices = emptyList()) }
+        _uiState.update {
+            it.copy(
+                lines = emptyList(),
+                totalLines = 0,
+                receivedBlockCount = 0,
+                errorBlockCount = 0,
+                decodedServices = emptyList()
+            )
+        }
     }
 
     @VisibleForTesting
@@ -363,7 +380,14 @@ class MainViewModel : ViewModel() {
                 val dataLine = lines[idx + 1].trim()
                 if (dataLine.startsWith("RESET")) {
                     resetLog()
-                } else if (dataLine.length == 16 && hexLineRegex.matches(dataLine)) {
+                } else if (rdsSpyDataRegex.matches(dataLine)) {
+                    val errorBlocks = dataLine.chunked(4).count { it == "----" }
+                    _uiState.update {
+                        it.copy(
+                            receivedBlockCount = it.receivedBlockCount + 4,
+                            errorBlockCount = it.errorBlockCount + errorBlocks
+                        )
+                    }
                     appendLine(formatLine(dataLine))
                     rdsDecoder.ingest(dataLine)?.let {
                         _uiState.update { current ->
