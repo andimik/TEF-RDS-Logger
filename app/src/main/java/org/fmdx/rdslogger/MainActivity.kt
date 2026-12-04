@@ -1,6 +1,11 @@
 package org.fmdx.rdslogger
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -47,11 +52,35 @@ class MainActivity : ComponentActivity() {
                         if (uiState.isRunning) viewModel.stop() else viewModel.start(uiState.ipAddress)
                     },
                     onSave = { viewModel.saveToFile(applicationContext) },
-                    onOpenLogs = { viewModel.loadSavedLogs(applicationContext) },
+                    onOpenLogs = ::openLogsFolder,
+                    onLoadSavedLogs = { viewModel.loadSavedLogs(applicationContext) },
                     onClear = viewModel::clearLines,
                     onQuit = { finish() }
                 )
             }
+        }
+    }
+
+    private fun openLogsFolder(): Boolean {
+        val documentId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            viewModel.sharedLogDocumentId()
+        } else {
+            "primary:Android/data/$packageName/files/${Environment.DIRECTORY_DOWNLOADS}"
+        }
+        val uri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            documentId
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
         }
     }
 }

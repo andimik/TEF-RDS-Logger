@@ -79,7 +79,8 @@ fun MainScreen(
     onIpChange: (String) -> Unit,
     onToggleConnection: () -> Unit,
     onSave: () -> Unit,
-    onOpenLogs: () -> Unit,
+    onOpenLogs: () -> Boolean,
+    onLoadSavedLogs: () -> Unit,
     onClear: () -> Unit,
     onQuit: () -> Unit,
     modifier: Modifier = Modifier
@@ -223,8 +224,10 @@ fun MainScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        showSavedLogs = true
-                        onOpenLogs()
+                        if (!onOpenLogs()) {
+                            showSavedLogs = true
+                            onLoadSavedLogs()
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.isSaving
@@ -659,7 +662,8 @@ private fun MainScreenPreview() {
             onIpChange = {},
             onToggleConnection = {},
             onSave = {},
-            onOpenLogs = {},
+            onOpenLogs = { false },
+            onLoadSavedLogs = {},
             onClear = {},
             onQuit = {}
         )

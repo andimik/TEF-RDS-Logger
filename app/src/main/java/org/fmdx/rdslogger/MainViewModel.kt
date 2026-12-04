@@ -1,7 +1,10 @@
 package org.fmdx.rdslogger
 
 import android.content.Context
+import android.content.ContentValues
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
@@ -72,6 +75,8 @@ class MainViewModel : ViewModel() {
     private val tefWifiPort = 7373
     private val tefHandshakeCommand = "?F\n"
     private val maxLines = 1000
+    private val sharedLogFolderName = "TEF RDS Logger"
+    private val sharedLogRelativePath = "${Environment.DIRECTORY_DOWNLOADS}/$sharedLogFolderName/"
 
     fun updateIp(ip: String) {
         _uiState.update { it.copy(ipAddress = ip) }
@@ -121,17 +126,22 @@ class MainViewModel : ViewModel() {
         _uiState.update { it.copy(isSaving = true) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val directory = logDirectory(context)
             val fileName = buildFileName(allSnapshot)
-            val file = File(directory, fileName)
 
             try {
-                BufferedWriter(FileWriter(file)).use { writer ->
-                    allSnapshot.forEach { writer.appendLine(it) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    saveToSharedDownloads(context, fileName, allSnapshot)
+                } else {
+                    val file = File(logDirectory(context), fileName)
+                    BufferedWriter(FileWriter(file)).use { writer ->
+                        allSnapshot.forEach { writer.appendLine(it) }
+                    }
                 }
-                sendMessage("Saved to file: ${file.name}")
-            } catch (_: IOException) {
-                sendMessage("Failed to save file")
+                sendMessage("Saved to file: $fileName")
+            } catch (e: IOException) {
+                sendMessage("Failed to save file: ${e.localizedMessage ?: "storage error"}")
+            } catch (e: SecurityException) {
+                sendMessage("Failed to save file: ${e.localizedMessage ?: "permission denied"}")
             } finally {
                 _uiState.update { it.copy(isSaving = false) }
             }
@@ -139,18 +149,19 @@ class MainViewModel : ViewModel() {
     }
 
     fun loadSavedLogs(context: Context) {
-        val directory = logDirectory(context)
+        val isSharedStorage = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val directory = if (isSharedStorage) null else logDirectory(context)
         _uiState.update {
             it.copy(
                 isLoadingSavedLogs = true,
-                savedLogDirectory = directory.absolutePath,
+                savedLogDirectory = directory?.absolutePath ?: sharedLogRelativePath,
                 savedLogs = emptyList()
             )
         }
 
         viewModelScope.launch(Dispatchers.IO) {
             val logs = try {
-                listSavedLogs(directory)
+                if (isSharedStorage) listSharedSavedLogs(context) else listSavedLogs(requireNotNull(directory))
             } catch (_: SecurityException) {
                 null
             }
@@ -159,6 +170,75 @@ class MainViewModel : ViewModel() {
                 sendMessage("Unable to read saved logs")
             } else {
                 _uiState.update { it.copy(isLoadingSavedLogs = false, savedLogs = logs) }
+            }
+        }
+    }
+
+    private fun saveToSharedDownloads(context: Context, fileName: String, lines: List<String>) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            // Avoid MediaStore appending a MIME-derived extension such as ".txt".
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.fmdx.rds-spy")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, sharedLogRelativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Could not create the log file")
+
+        try {
+            val output = resolver.openOutputStream(uri)
+                ?: throw IOException("Could not open the log file")
+            BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8)).use { writer ->
+                lines.forEach { writer.appendLine(it) }
+            }
+
+            val publishValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            if (resolver.update(uri, publishValues, null, null) == 0) {
+                throw IOException("Could not publish the log file")
+            }
+        } catch (e: IOException) {
+            resolver.delete(uri, null, null)
+            throw e
+        } catch (e: SecurityException) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun listSharedSavedLogs(context: Context): List<SavedLogInfo>? {
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        )
+        val cursor = context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+            arrayOf(sharedLogRelativePath),
+            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        ) ?: return null
+
+        return cursor.use {
+            val nameColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val modifiedColumn = it.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+            buildList {
+                while (it.moveToNext()) {
+                    val name = it.getString(nameColumn)
+                    if (name.endsWith(".spy", ignoreCase = true)) {
+                        add(
+                            SavedLogInfo(
+                                name = name,
+                                sizeBytes = it.getLong(sizeColumn),
+                                lastModified = it.getLong(modifiedColumn) * 1000
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -175,6 +255,9 @@ class MainViewModel : ViewModel() {
 
     private fun logDirectory(context: Context): File =
         context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+
+    internal fun sharedLogDocumentId(): String =
+        "primary:${sharedLogRelativePath.trimEnd('/')}"
 
     private fun appendLine(formattedLine: String) {
         val timestamp = ZonedDateTime.now(ZoneId.systemDefault()).format(timestampFormatter)
