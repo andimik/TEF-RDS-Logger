@@ -39,9 +39,27 @@ class MainViewModelTest {
     }
 
     @Test
+    fun handleIncomingPayload_suppressesOnlyConsecutiveDuplicateLogLines() {
+        val firstFrame = "1A2B3C4D5E6F7A7B"
+        val otherFrame = "1A2B3C4D5E6F7A7C"
+
+        viewModel.handleIncomingPayload("G:\n$firstFrame\n")
+        viewModel.handleIncomingPayload("G:\n$firstFrame\n")
+        viewModel.handleIncomingPayload("G:\n$otherFrame\n")
+        viewModel.handleIncomingPayload("G:\n$firstFrame\n")
+
+        assertEquals(3, viewModel.uiState.value.totalLines)
+
+        viewModel.clearLines()
+        viewModel.handleIncomingPayload("G:\n$firstFrame\n")
+        assertEquals(1, viewModel.uiState.value.totalLines)
+    }
+
+    @Test
     fun handleIncomingPayload_keepsTotalLinesWhileWindowingDisplay() {
         repeat(1002) {
-            viewModel.handleIncomingPayload("G:\n1A2B3C4D5E6F7A7B\n")
+            val blockD = "%04X".format(it)
+            viewModel.handleIncomingPayload("G:\n1A2B3C4D5E6F$blockD\n")
         }
 
         val state = viewModel.uiState.value

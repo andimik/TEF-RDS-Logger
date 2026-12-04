@@ -22,6 +22,7 @@ Based on some initial code and idea from Andreas Mikula.
 4) Stop capture, then tap **Save** to write a timestamped `.spy` log.
 
 ## Logging behavior
-- The app keeps every frame received during a session in memory; the UI shows the latest 1,000 lines for readability.
+- The decoder processes every received frame, while the capture log omits consecutive identical frames to avoid duplicate rows.
+- The UI shows the latest 1,000 logged lines for readability.
 - Saving writes the full session to a `.spy` file (no truncation) in the app’s external Downloads directory, with a timestamped name like `<pi-or-rds>_YYYYMMDD_HHmmss.spy`; it falls back to internal storage if external isn’t available.
 - Clearing or starting a new session resets the in-memory log and decode state.

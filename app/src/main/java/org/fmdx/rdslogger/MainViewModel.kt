@@ -54,6 +54,7 @@ class MainViewModel : ViewModel() {
     private var tefJob: Job? = null
     private var userStopped = false
     private val allLines = mutableListOf<String>()
+    private var lastLoggedFrame: String? = null
     private val rdsDecoder = RdsDecoder()
 
     private val hexLineRegex = Regex("^[0-9a-fA-F-]{16}$")
@@ -89,7 +90,10 @@ class MainViewModel : ViewModel() {
     }
 
     fun clearLines() {
-        synchronized(allLines) { allLines.clear() }
+        synchronized(allLines) {
+            allLines.clear()
+            lastLoggedFrame = null
+        }
         _uiState.update { it.copy(lines = emptyList(), totalLines = 0) }
     }
 
@@ -128,7 +132,17 @@ class MainViewModel : ViewModel() {
     private fun appendLine(formattedLine: String) {
         val timestamp = ZonedDateTime.now(ZoneId.systemDefault()).format(timestampFormatter)
         val withTime = "$formattedLine @$timestamp"
-        synchronized(allLines) { allLines.add(withTime) }
+        val appended = synchronized(allLines) {
+            if (formattedLine == lastLoggedFrame) {
+                false
+            } else {
+                lastLoggedFrame = formattedLine
+                allLines.add(withTime)
+                true
+            }
+        }
+        if (!appended) return
+
         _uiState.update { current ->
             val updated = (current.lines + withTime).takeLast(maxLines)
             current.copy(lines = updated, totalLines = current.totalLines + 1)
@@ -136,7 +150,10 @@ class MainViewModel : ViewModel() {
     }
 
     private fun resetLog() {
-        synchronized(allLines) { allLines.clear() }
+        synchronized(allLines) {
+            allLines.clear()
+            lastLoggedFrame = null
+        }
         rdsDecoder.reset()
         _uiState.update { it.copy(lines = emptyList(), totalLines = 0, decodedServices = emptyList()) }
     }
