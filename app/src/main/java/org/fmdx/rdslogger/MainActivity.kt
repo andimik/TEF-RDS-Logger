@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
                     onDiscoveredIpSelected = viewModel::selectDiscoveredIp,
                     onDismissDiscoveredIpSelection = viewModel::dismissDiscoveredIpSelection,
                     onSave = { metadata ->
-                        val normalizedMetadata = metadata.withCommaDecimalSeparator()
+                        val normalizedMetadata = metadata.withNormalizedFrequency()
                         prefs.edit {
                             putString("save_user_name", normalizedMetadata.userName)
                             putString("save_location", normalizedMetadata.location)

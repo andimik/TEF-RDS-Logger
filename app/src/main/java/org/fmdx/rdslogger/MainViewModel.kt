@@ -72,8 +72,15 @@ data class SaveMetadata(
     val frequency: String = ""
 )
 
-internal fun SaveMetadata.withCommaDecimalSeparator(): SaveMetadata =
-    copy(frequency = frequency.replace('.', ','))
+internal fun SaveMetadata.withNormalizedFrequency(): SaveMetadata {
+    val normalizedFrequency = frequency.replace('.', ',')
+    val frequencyWithDecimal = if (normalizedFrequency.matches(Regex("[0-9]+"))) {
+        "$normalizedFrequency,0"
+    } else {
+        normalizedFrequency
+    }
+    return copy(frequency = frequencyWithDecimal)
+}
 
 internal fun distinctIpv4Addresses(addresses: Iterable<InetAddress>): List<String> =
     addresses.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }.distinct()
@@ -498,7 +505,7 @@ class MainViewModel : ViewModel() {
     internal fun buildMetadataHeader(metadata: SaveMetadata, timestamp: ZonedDateTime): String {
         val date = timestamp.format(headerDateFormatter)
         val time = timestamp.format(headerTimeFormatter)
-        val frequency = metadata.withCommaDecimalSeparator().frequency
+        val frequency = metadata.withNormalizedFrequency().frequency
         return """<recorder="${escapeXmlAttribute("TEF-RDS-Logger v${BuildConfig.VERSION_NAME}")}" date="$date" time="$time" source="1" name="${escapeXmlAttribute(metadata.userName)}" location="${escapeXmlAttribute(metadata.location)}" notes="${escapeXmlAttribute(metadata.notes)}" frequency="${escapeXmlAttribute(frequency)}">"""
     }
 

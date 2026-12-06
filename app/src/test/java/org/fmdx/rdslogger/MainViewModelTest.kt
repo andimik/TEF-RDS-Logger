@@ -58,6 +58,13 @@ class MainViewModelTest {
     }
 
     @Test
+    fun withNormalizedFrequency_addsZeroDecimalToWholeNumbersAndUsesCommaSeparator() {
+        assertEquals("97,0", SaveMetadata(frequency = "97").withNormalizedFrequency().frequency)
+        assertEquals("97,0", SaveMetadata(frequency = "97.0").withNormalizedFrequency().frequency)
+        assertEquals("97,0", SaveMetadata(frequency = "97,0").withNormalizedFrequency().frequency)
+    }
+
+    @Test
     fun buildMetadataHeader_formatsTimestampAndEscapesAttributeValues() {
         val timestamp = ZonedDateTime.of(2024, 10, 8, 9, 19, 52, 0, ZoneOffset.UTC)
         val metadata = SaveMetadata(
