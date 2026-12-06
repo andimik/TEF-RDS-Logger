@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -49,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -330,6 +332,9 @@ private fun SaveMetadataDialog(
     var notes by rememberSaveable(initialMetadata.notes) {
         mutableStateOf(initialMetadata.notes)
     }
+    var frequency by rememberSaveable(initialMetadata.frequency) {
+        mutableStateOf(initialMetadata.frequency)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -357,12 +362,21 @@ private fun SaveMetadataDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = frequency,
+                    onValueChange = { frequency = it },
+                    label = { Text("Frequency (MHz)") },
+                    placeholder = { Text("87,6") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    onSave(SaveMetadata(userName, location, notes))
+                    onSave(SaveMetadata(userName, location, notes, frequency))
                 }
             ) {
                 Text("Save")

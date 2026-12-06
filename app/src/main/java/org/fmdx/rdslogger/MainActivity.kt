@@ -30,7 +30,8 @@ class MainActivity : ComponentActivity() {
         val saveMetadata = SaveMetadata(
             userName = prefs.getString("save_user_name", "").orEmpty(),
             location = prefs.getString("save_location", "").orEmpty(),
-            notes = prefs.getString("save_notes", "").orEmpty()
+            notes = prefs.getString("save_notes", "").orEmpty(),
+            frequency = prefs.getString("save_frequency", "").orEmpty()
         )
         viewModel.updateSaveMetadata(saveMetadata)
 
@@ -58,13 +59,15 @@ class MainActivity : ComponentActivity() {
                         if (uiState.isRunning) viewModel.stop() else viewModel.start(uiState.ipAddress)
                     },
                     onSave = { metadata ->
+                        val normalizedMetadata = metadata.withCommaDecimalSeparator()
                         prefs.edit {
-                            putString("save_user_name", metadata.userName)
-                            putString("save_location", metadata.location)
-                            putString("save_notes", metadata.notes)
+                            putString("save_user_name", normalizedMetadata.userName)
+                            putString("save_location", normalizedMetadata.location)
+                            putString("save_notes", normalizedMetadata.notes)
+                            putString("save_frequency", normalizedMetadata.frequency)
                         }
-                        viewModel.updateSaveMetadata(metadata)
-                        viewModel.saveToFile(applicationContext, metadata)
+                        viewModel.updateSaveMetadata(normalizedMetadata)
+                        viewModel.saveToFile(applicationContext, normalizedMetadata)
                     },
                     onOpenLogs = ::openLogsFolder,
                     onLoadSavedLogs = { viewModel.loadSavedLogs(applicationContext) },

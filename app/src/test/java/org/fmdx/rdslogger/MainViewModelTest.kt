@@ -39,13 +39,14 @@ class MainViewModelTest {
         val metadata = SaveMetadata(
             userName = """A&B"<""",
             location = "Town",
-            notes = "Line 1\nLine 2"
+            notes = "Line 1\nLine 2",
+            frequency = "87.6"
         )
 
         val header = viewModel.buildMetadataHeader(metadata, timestamp)
 
         assertEquals(
-            """<recorder="TEF-RDS-Logger v${BuildConfig.VERSION_NAME}" date="2024-10-08" time="09-19-52" source="1" name="A&amp;B&quot;&lt;" location="Town" notes="Line 1&#10;Line 2">""",
+            """<recorder="TEF-RDS-Logger v${BuildConfig.VERSION_NAME}" date="2024-10-08" time="09-19-52" source="1" name="A&amp;B&quot;&lt;" location="Town" notes="Line 1&#10;Line 2" frequency="87,6">""",
             header
         )
     }

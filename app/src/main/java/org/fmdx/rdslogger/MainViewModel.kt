@@ -51,8 +51,12 @@ data class UiState(
 data class SaveMetadata(
     val userName: String = "",
     val location: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    val frequency: String = ""
 )
+
+internal fun SaveMetadata.withCommaDecimalSeparator(): SaveMetadata =
+    copy(frequency = frequency.replace('.', ','))
 
 data class SavedLogInfo(
     val name: String,
@@ -342,7 +346,8 @@ class MainViewModel : ViewModel() {
     internal fun buildMetadataHeader(metadata: SaveMetadata, timestamp: ZonedDateTime): String {
         val date = timestamp.format(headerDateFormatter)
         val time = timestamp.format(headerTimeFormatter)
-        return """<recorder="${escapeXmlAttribute("TEF-RDS-Logger v${BuildConfig.VERSION_NAME}")}" date="$date" time="$time" source="1" name="${escapeXmlAttribute(metadata.userName)}" location="${escapeXmlAttribute(metadata.location)}" notes="${escapeXmlAttribute(metadata.notes)}">"""
+        val frequency = metadata.withCommaDecimalSeparator().frequency
+        return """<recorder="${escapeXmlAttribute("TEF-RDS-Logger v${BuildConfig.VERSION_NAME}")}" date="$date" time="$time" source="1" name="${escapeXmlAttribute(metadata.userName)}" location="${escapeXmlAttribute(metadata.location)}" notes="${escapeXmlAttribute(metadata.notes)}" frequency="${escapeXmlAttribute(frequency)}">"""
     }
 
     private fun escapeXmlAttribute(value: String): String = value
