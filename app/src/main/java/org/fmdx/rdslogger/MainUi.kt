@@ -471,6 +471,11 @@ private fun AboutScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    Text(
+                        "written by bkram and andimik (co-authored by Copilot)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             Card(
