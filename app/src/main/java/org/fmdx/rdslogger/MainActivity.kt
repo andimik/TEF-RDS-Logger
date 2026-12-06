@@ -27,6 +27,12 @@ class MainActivity : ComponentActivity() {
         if (lastIp.isNotBlank()) {
             viewModel.updateIp(lastIp)
         }
+        val saveMetadata = SaveMetadata(
+            userName = prefs.getString("save_user_name", "").orEmpty(),
+            location = prefs.getString("save_location", "").orEmpty(),
+            notes = prefs.getString("save_notes", "").orEmpty()
+        )
+        viewModel.updateSaveMetadata(saveMetadata)
 
         setContent {
             TefRdsLoggerTheme {
@@ -51,7 +57,15 @@ class MainActivity : ComponentActivity() {
                     onToggleConnection = {
                         if (uiState.isRunning) viewModel.stop() else viewModel.start(uiState.ipAddress)
                     },
-                    onSave = { viewModel.saveToFile(applicationContext) },
+                    onSave = { metadata ->
+                        prefs.edit {
+                            putString("save_user_name", metadata.userName)
+                            putString("save_location", metadata.location)
+                            putString("save_notes", metadata.notes)
+                        }
+                        viewModel.updateSaveMetadata(metadata)
+                        viewModel.saveToFile(applicationContext, metadata)
+                    },
                     onOpenLogs = ::openLogsFolder,
                     onLoadSavedLogs = { viewModel.loadSavedLogs(applicationContext) },
                     onClear = viewModel::clearLines,

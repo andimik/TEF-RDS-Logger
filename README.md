@@ -19,11 +19,12 @@ Based on some initial code and idea from Andreas Mikula.
 1) Launch the app on a device on the same network as the TEF6686_ESP32 receiver.  
 2) Enter the receiver IP (port 7373 RDS Spy mode) and tap **Start**.  
 3) Switch to **Capture** to view incoming hex blocks and **Decode** for parsed services.  
-4) Stop capture, then tap **Save** to write a timestamped `.spy` log in `Download/TEF RDS Logger`. Tap **Open logs folder** to open that folder in the file manager.
+4) Stop capture, then tap **Save**, enter the log's user name, town, and optional notes, and confirm to write a timestamped `.spy` log in `Download/TEF RDS Logger`. These metadata fields are prefilled from the previous save and can be changed for each file. Tap **Open logs folder** to open that folder in the file manager.
 
 ## Logging behavior
 - The decoder processes every received frame, while the capture log omits consecutive identical frames to avoid duplicate rows.
 - The UI shows the latest 1,000 logged lines for readability.
 - Capture shows a CRC block-error rate from `----` blocks in received RDS Spy groups. This is not a bit error rate (BER); the RDS Spy protocol does not provide bit-level quality data.
 - Saving writes the full session to a `.spy` file (no truncation) in the shared `Download/TEF RDS Logger` folder on Android 10 and newer, with a timestamped name like `<pi-or-rds>_YYYYMMDD_HHmmss.spy`. Older Android versions keep logs in the app-specific Downloads directory.
+- Each saved file begins with a recorder metadata line containing the app version, save date/time, source number, user name, town, and notes. User name, town, and notes are stored in the app's private preferences.
 - Clearing or starting a new session resets the in-memory log and decode state.

@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 
 data class UiState(
     val ipAddress: String = "",
+    val saveMetadata: SaveMetadata = SaveMetadata(),
     val isRunning: Boolean = false,
     val isSaving: Boolean = false,
     val isLoadingSavedLogs: Boolean = false,
@@ -45,6 +46,12 @@ data class UiState(
     val decodedServices: List<RdsSnapshot> = emptyList(),
     val savedLogDirectory: String = "",
     val savedLogs: List<SavedLogInfo> = emptyList()
+)
+
+data class SaveMetadata(
+    val userName: String = "",
+    val location: String = "",
+    val notes: String = ""
 )
 
 data class SavedLogInfo(
@@ -74,6 +81,8 @@ class MainViewModel : ViewModel() {
     private val rdsSpyDataRegex = Regex("^(?:[0-9a-fA-F]{4}|----){4}$")
     private val timestampFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss", Locale.getDefault())
     private val filenameFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.getDefault())
+    private val headerDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
+    private val headerTimeFormatter = DateTimeFormatter.ofPattern("HH-mm-ss", Locale.ROOT)
     private val tefWifiPort = 7373
     private val tefHandshakeCommand = "?F\n"
     private val maxLines = 1000
@@ -82,6 +91,10 @@ class MainViewModel : ViewModel() {
 
     fun updateIp(ip: String) {
         _uiState.update { it.copy(ipAddress = ip) }
+    }
+
+    fun updateSaveMetadata(metadata: SaveMetadata) {
+        _uiState.update { it.copy(saveMetadata = metadata) }
     }
 
     fun start(ip: String = _uiState.value.ipAddress) {
@@ -120,7 +133,7 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun saveToFile(context: Context) {
+    fun saveToFile(context: Context, metadata: SaveMetadata) {
         val snapshot = _uiState.value
         if (snapshot.isRunning) {
             sendMessage("Stop capture before saving")
@@ -136,14 +149,18 @@ class MainViewModel : ViewModel() {
 
         viewModelScope.launch(Dispatchers.IO) {
             val fileName = buildFileName(allSnapshot)
+            val linesToSave = buildList {
+                add(buildMetadataHeader(metadata, ZonedDateTime.now(ZoneId.systemDefault())))
+                addAll(allSnapshot)
+            }
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saveToSharedDownloads(context, fileName, allSnapshot)
+                    saveToSharedDownloads(context, fileName, linesToSave)
                 } else {
                     val file = File(logDirectory(context), fileName)
                     BufferedWriter(FileWriter(file)).use { writer ->
-                        allSnapshot.forEach { writer.appendLine(it) }
+                        linesToSave.forEach { writer.appendLine(it) }
                     }
                 }
                 sendMessage("Saved to file: $fileName")
@@ -320,6 +337,23 @@ class MainViewModel : ViewModel() {
         val timestamp = ZonedDateTime.now(ZoneId.systemDefault()).format(filenameFormatter)
         return "${prefix}_$timestamp.spy"
     }
+
+    @VisibleForTesting
+    internal fun buildMetadataHeader(metadata: SaveMetadata, timestamp: ZonedDateTime): String {
+        val date = timestamp.format(headerDateFormatter)
+        val time = timestamp.format(headerTimeFormatter)
+        return """<recorder="${escapeXmlAttribute("TEF-RDS-Logger v${BuildConfig.VERSION_NAME}")}" date="$date" time="$time" source="1" name="${escapeXmlAttribute(metadata.userName)}" location="${escapeXmlAttribute(metadata.location)}" notes="${escapeXmlAttribute(metadata.notes)}">"""
+    }
+
+    private fun escapeXmlAttribute(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("'", "&apos;")
+        .replace("\r", "&#13;")
+        .replace("\n", "&#10;")
+        .replace("\t", "&#9;")
 
     private fun sendMessage(message: String) {
         viewModelScope.launch {

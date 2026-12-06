@@ -2,6 +2,8 @@ package org.fmdx.rdslogger
 
 import java.io.File
 import java.nio.file.Files
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +31,23 @@ class MainViewModelTest {
         val fileName = viewModel.buildFileName(listOf("--- invalid"))
 
         assertTrue("Expected fallback prefix", Regex("^rds_\\d{8}_\\d{6}\\.spy$").matches(fileName))
+    }
+
+    @Test
+    fun buildMetadataHeader_formatsTimestampAndEscapesAttributeValues() {
+        val timestamp = ZonedDateTime.of(2024, 10, 8, 9, 19, 52, 0, ZoneOffset.UTC)
+        val metadata = SaveMetadata(
+            userName = """A&B"<""",
+            location = "Town",
+            notes = "Line 1\nLine 2"
+        )
+
+        val header = viewModel.buildMetadataHeader(metadata, timestamp)
+
+        assertEquals(
+            """<recorder="TEF-RDS-Logger v${BuildConfig.VERSION_NAME}" date="2024-10-08" time="09-19-52" source="1" name="A&amp;B&quot;&lt;" location="Town" notes="Line 1&#10;Line 2">""",
+            header
+        )
     }
 
     @Test

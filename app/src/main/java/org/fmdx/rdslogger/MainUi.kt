@@ -80,7 +80,7 @@ fun MainScreen(
     snackbarHostState: SnackbarHostState,
     onIpChange: (String) -> Unit,
     onToggleConnection: () -> Unit,
-    onSave: () -> Unit,
+    onSave: (SaveMetadata) -> Unit,
     onOpenLogs: () -> Boolean,
     onLoadSavedLogs: () -> Unit,
     onClear: () -> Unit,
@@ -92,6 +92,7 @@ fun MainScreen(
     var showAbout by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
     var showSavedLogs by remember { mutableStateOf(false) }
+    var showSaveMetadata by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(state.lines.size) {
@@ -190,7 +191,7 @@ fun MainScreen(
                         Text(label)
                     }
                     Button(
-                        onClick = onSave,
+                        onClick = { showSaveMetadata = true },
                         modifier = Modifier.weight(1f),
                         enabled = !state.isRunning && state.lines.isNotEmpty() && !state.isSaving
                     ) {
@@ -260,6 +261,18 @@ fun MainScreen(
         HelpScreen(onBack = { showHelp = false })
     }
 
+    if (showSaveMetadata) {
+        BackHandler { showSaveMetadata = false }
+        SaveMetadataDialog(
+            initialMetadata = state.saveMetadata,
+            onDismiss = { showSaveMetadata = false },
+            onSave = {
+                onSave(it)
+                showSaveMetadata = false
+            }
+        )
+    }
+
     if (showSavedLogs) {
         BackHandler { showSavedLogs = false }
         AlertDialog(
@@ -300,6 +313,67 @@ fun MainScreen(
             }
         )
     }
+}
+
+@Composable
+private fun SaveMetadataDialog(
+    initialMetadata: SaveMetadata,
+    onDismiss: () -> Unit,
+    onSave: (SaveMetadata) -> Unit
+) {
+    var userName by rememberSaveable(initialMetadata.userName) {
+        mutableStateOf(initialMetadata.userName)
+    }
+    var location by rememberSaveable(initialMetadata.location) {
+        mutableStateOf(initialMetadata.location)
+    }
+    var notes by rememberSaveable(initialMetadata.notes) {
+        mutableStateOf(initialMetadata.notes)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save log metadata") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = userName,
+                    onValueChange = { userName = it },
+                    label = { Text("User name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it },
+                    label = { Text("Location / town") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes (optional)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(SaveMetadata(userName, location, notes))
+                }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
