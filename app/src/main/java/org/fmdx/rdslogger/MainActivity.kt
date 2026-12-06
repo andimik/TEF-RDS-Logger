@@ -34,11 +34,16 @@ class MainActivity : ComponentActivity() {
             frequency = prefs.getString("save_frequency", "").orEmpty()
         )
         viewModel.updateSaveMetadata(saveMetadata)
+        viewModel.startIpDiscovery(applicationContext)
 
         setContent {
             TefRdsLoggerTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val snackbarHostState = remember { SnackbarHostState() }
+
+                LaunchedEffect(uiState.ipAddress) {
+                    prefs.edit { putString("last_ip", uiState.ipAddress.trim()) }
+                }
 
                 LaunchedEffect(Unit) {
                     viewModel.events.collect { event ->
@@ -51,13 +56,12 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     state = uiState,
                     snackbarHostState = snackbarHostState,
-                    onIpChange = { ip ->
-                        viewModel.updateIp(ip)
-                        prefs.edit { putString("last_ip", ip.trim()) }
-                    },
+                    onIpChange = viewModel::updateIp,
                     onToggleConnection = {
                         if (uiState.isRunning) viewModel.stop() else viewModel.start(uiState.ipAddress)
                     },
+                    onDiscoveredIpSelected = viewModel::selectDiscoveredIp,
+                    onDismissDiscoveredIpSelection = viewModel::dismissDiscoveredIpSelection,
                     onSave = { metadata ->
                         val normalizedMetadata = metadata.withCommaDecimalSeparator()
                         prefs.edit {

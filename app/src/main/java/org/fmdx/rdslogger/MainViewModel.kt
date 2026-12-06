@@ -2,8 +2,14 @@ package org.fmdx.rdslogger
 
 import android.content.Context
 import android.content.ContentValues
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.VisibleForTesting
@@ -16,15 +22,23 @@ import java.io.FileWriter
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,9 +46,12 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class UiState(
     val ipAddress: String = "",
+    val discoveredIps: List<String> = emptyList(),
     val saveMetadata: SaveMetadata = SaveMetadata(),
     val isRunning: Boolean = false,
     val isSaving: Boolean = false,
@@ -58,6 +75,13 @@ data class SaveMetadata(
 internal fun SaveMetadata.withCommaDecimalSeparator(): SaveMetadata =
     copy(frequency = frequency.replace('.', ','))
 
+internal fun distinctIpv4Addresses(addresses: Iterable<InetAddress>): List<String> =
+    addresses.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }.distinct()
+
+internal fun isTefLogbookBroadcast(message: String): Boolean =
+    ',' in message &&
+        message.substringBefore(',') in setOf("TEF6686", "TEF6687", "TEF6688", "TEF6689")
+
 data class SavedLogInfo(
     val name: String,
     val sizeBytes: Long,
@@ -77,6 +101,8 @@ class MainViewModel : ViewModel() {
 
     private var tefSocket: Socket? = null
     private var tefJob: Job? = null
+    private var ipDiscoveryStarted = false
+    private var ipEditVersion = 0
     private var userStopped = false
     private val allLines = mutableListOf<String>()
     private var lastLoggedFrame: String? = null
@@ -88,13 +114,60 @@ class MainViewModel : ViewModel() {
     private val headerDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
     private val headerTimeFormatter = DateTimeFormatter.ofPattern("HH-mm-ss", Locale.ROOT)
     private val tefWifiPort = 7373
+    private val tefDiscoveryPort = 9100
+    private val tefDiscoveryWindowMillis = 5_000L
+    private val tefDiscoveryPollMillis = 1_000
     private val tefHandshakeCommand = "?F\n"
     private val maxLines = 1000
     private val sharedLogFolderName = "TEF RDS Logger"
     private val sharedLogRelativePath = "${Environment.DIRECTORY_DOWNLOADS}/$sharedLogFolderName/"
 
     fun updateIp(ip: String) {
+        ipEditVersion++
         _uiState.update { it.copy(ipAddress = ip) }
+    }
+
+    fun startIpDiscovery(context: Context) {
+        if (ipDiscoveryStarted) return
+        ipDiscoveryStarted = true
+        val initialIpEditVersion = ipEditVersion
+
+        viewModelScope.launch {
+            try {
+                val addresses = withContext(Dispatchers.IO) {
+                    receiveTefAddresses(context.applicationContext)
+                }
+                if (
+                    ipEditVersion != initialIpEditVersion ||
+                    tefJob?.isActive == true ||
+                    _uiState.value.isRunning
+                ) {
+                    return@launch
+                }
+
+                when (addresses.size) {
+                    0 -> sendMessage("No TEF broadcast detected; enter the receiver IP manually")
+                    1 -> {
+                        updateIp(addresses.single())
+                    }
+                    else -> _uiState.update { it.copy(discoveredIps = addresses) }
+                }
+            } catch (e: IOException) {
+                sendMessage("UDP discovery failed; enter the IP manually: ${e.localizedMessage ?: "network error"}")
+            } catch (e: SecurityException) {
+                sendMessage("UDP discovery failed; enter the IP manually: ${e.localizedMessage ?: "permission denied"}")
+            }
+        }
+    }
+
+    fun selectDiscoveredIp(ip: String) {
+        if (ip !in _uiState.value.discoveredIps) return
+        _uiState.update { it.copy(ipAddress = ip, discoveredIps = emptyList()) }
+        ipEditVersion++
+    }
+
+    fun dismissDiscoveredIpSelection() {
+        _uiState.update { it.copy(discoveredIps = emptyList()) }
     }
 
     fun updateSaveMetadata(metadata: SaveMetadata) {
@@ -213,6 +286,7 @@ class MainViewModel : ViewModel() {
             put(MediaStore.MediaColumns.RELATIVE_PATH, sharedLogRelativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
+
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Could not create the log file")
 
@@ -235,6 +309,84 @@ class MainViewModel : ViewModel() {
         } catch (e: SecurityException) {
             resolver.delete(uri, null, null)
             throw e
+        }
+    }
+
+    private suspend fun receiveTefAddresses(context: Context): List<String> {
+        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
+            ?: throw IOException("Connectivity service is unavailable")
+        val wifiNetwork = findWifiNetwork(connectivityManager)
+        val wifiManager = context.getSystemService(WifiManager::class.java)
+            ?: throw IOException("Wi-Fi service is unavailable")
+        val multicastLock = wifiManager.createMulticastLock("tef_rds_logger_ip_discovery").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+
+        try {
+            DatagramSocket(null).use { socket ->
+                wifiNetwork?.bindSocket(socket)
+                val anyIpv4Address = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
+                socket.bind(InetSocketAddress(anyIpv4Address, tefDiscoveryPort))
+                val deadline = SystemClock.elapsedRealtime() + tefDiscoveryWindowMillis
+                val addresses = mutableListOf<InetAddress>()
+                val buffer = ByteArray(1500)
+
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val now = SystemClock.elapsedRealtime()
+                    val remainingMillis = deadline - now
+                    if (remainingMillis <= 0) break
+                    socket.soTimeout = minOf(remainingMillis, tefDiscoveryPollMillis.toLong()).toInt()
+
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                        val payload = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                        if (isTefLogbookBroadcast(payload)) {
+                            addresses.add(packet.address)
+                        }
+                    } catch (_: SocketTimeoutException) { }
+                }
+
+                return distinctIpv4Addresses(addresses)
+            }
+        } finally {
+            if (multicastLock.isHeld) multicastLock.release()
+        }
+    }
+
+    private suspend fun findWifiNetwork(connectivityManager: ConnectivityManager): Network? {
+        val activeNetwork = connectivityManager.activeNetwork
+        if (
+            activeNetwork != null &&
+            connectivityManager.getNetworkCapabilities(activeNetwork)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        ) {
+            return activeNetwork
+        }
+
+        val availableWifi = CompletableDeferred<Network>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                availableWifi.complete(network)
+            }
+        }
+        var callbackRegistered = false
+        try {
+            connectivityManager.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .clearCapabilities()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build(),
+                callback
+            )
+            callbackRegistered = true
+            return withTimeoutOrNull(3_000) { availableWifi.await() }
+        } finally {
+            if (callbackRegistered) {
+                connectivityManager.unregisterNetworkCallback(callback)
+            }
         }
     }
 

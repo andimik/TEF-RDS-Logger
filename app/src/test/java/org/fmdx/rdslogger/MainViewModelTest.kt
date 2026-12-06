@@ -1,10 +1,12 @@
 package org.fmdx.rdslogger
 
 import java.io.File
+import java.net.InetAddress
 import java.nio.file.Files
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -31,6 +33,28 @@ class MainViewModelTest {
         val fileName = viewModel.buildFileName(listOf("--- invalid"))
 
         assertTrue("Expected fallback prefix", Regex("^rds_\\d{8}_\\d{6}\\.spy$").matches(fileName))
+    }
+
+    @Test
+    fun distinctIpv4Addresses_removesDuplicatesAndIgnoresIpv6() {
+        val addresses = listOf(
+            InetAddress.getByName("192.168.1.10"),
+            InetAddress.getByName("2001:db8::1"),
+            InetAddress.getByName("192.168.1.10"),
+            InetAddress.getByName("192.168.1.20")
+        )
+
+        assertEquals(
+            listOf("192.168.1.10", "192.168.1.20"),
+            distinctIpv4Addresses(addresses)
+        )
+    }
+
+    @Test
+    fun isTefLogbookBroadcast_acceptsTefChipRowsOnly() {
+        assertTrue(isTefLogbookBroadcast("TEF6686,2.20,0,2026-12-06,87.6"))
+        assertFalse(isTefLogbookBroadcast("Other_device,2.20,0,2026-12-06,87.6"))
+        assertFalse(isTefLogbookBroadcast("TEF6686"))
     }
 
     @Test

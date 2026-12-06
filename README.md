@@ -16,8 +16,8 @@ Based on some initial code and idea from Andreas Mikula.
 ```
 
 ## Usage
-1) Launch the app on a device on the same network as the TEF6686_ESP32 receiver.  
-2) Enter the receiver IP (port 7373 RDS Spy mode) and tap **Start**.  
+1) Launch the app on the same Wi-Fi network as the TEF6686_ESP32 receiver. The app listens for five seconds for TEF logbook broadcasts on UDP port 9100 and fills in the receiver IP when it discovers one. If multiple receivers broadcast, choose one from the popup.
+2) Tap **Start** to begin capturing over TCP port 7373. If discovery does not find the receiver, enter its IP manually before tapping **Start**.
 3) Switch to **Capture** to view incoming hex blocks and **Decode** for parsed services.  
 4) Stop capture, then tap **Save**, enter the log's user name, town, optional notes, and frequency in MHz, and confirm to write a timestamped `.spy` log in `Download/TEF RDS Logger`. These metadata fields are prefilled from the previous save and can be changed for each file. Tap **Open logs folder** to open that folder in the file manager.
 

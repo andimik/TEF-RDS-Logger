@@ -82,6 +82,8 @@ fun MainScreen(
     snackbarHostState: SnackbarHostState,
     onIpChange: (String) -> Unit,
     onToggleConnection: () -> Unit,
+    onDiscoveredIpSelected: (String) -> Unit,
+    onDismissDiscoveredIpSelection: () -> Unit,
     onSave: (SaveMetadata) -> Unit,
     onOpenLogs: () -> Boolean,
     onLoadSavedLogs: () -> Unit,
@@ -271,6 +273,33 @@ fun MainScreen(
             onSave = {
                 onSave(it)
                 showSaveMetadata = false
+            }
+        )
+    }
+
+    if (state.discoveredIps.size > 1) {
+        BackHandler(onBack = onDismissDiscoveredIpSelection)
+        AlertDialog(
+            onDismissRequest = onDismissDiscoveredIpSelection,
+            title = { Text("Select TEF receiver") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Multiple receivers were detected. Choose one to use, then tap Start to begin capturing.")
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                        items(state.discoveredIps, key = { it }) { ip ->
+                            ListItem(
+                                headlineContent = { Text(ip) },
+                                modifier = Modifier.clickable { onDiscoveredIpSelected(ip) }
+                            )
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissDiscoveredIpSelection) {
+                    Text("Use manual IP")
+                }
             }
         )
     }
@@ -779,6 +808,8 @@ private fun MainScreenPreview() {
             snackbarHostState = remember { SnackbarHostState() },
             onIpChange = {},
             onToggleConnection = {},
+            onDiscoveredIpSelected = {},
+            onDismissDiscoveredIpSelection = {},
             onSave = {},
             onOpenLogs = { false },
             onLoadSavedLogs = {},
