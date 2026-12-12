@@ -6,11 +6,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
@@ -33,10 +35,13 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +53,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+enum class PlaybackRate(val label: String, val speedMultiplier: Double?) {
+    HALF_SPEED("0.5x speed", 0.5),
+    NORMAL_SPEED("1x speed", 1.0),
+    DOUBLE_SPEED("2x speed", 2.0),
+    LOAD_ALL("Load all", null);
+
+    companion object {
+        fun atSliderPosition(position: Float): PlaybackRate =
+            entries[position.roundToInt().coerceIn(0, entries.lastIndex)]
+    }
+}
 
 data class UiState(
     val ipAddress: String = "",
@@ -62,7 +79,13 @@ data class UiState(
     val errorBlockCount: Long = 0,
     val decodedServices: List<RdsSnapshot> = emptyList(),
     val savedLogDirectory: String = "",
-    val savedLogs: List<SavedLogInfo> = emptyList()
+    val savedLogs: List<SavedLogInfo> = emptyList(),
+    val isLoadingSpyLog: Boolean = false,
+    val loadedSpyLog: String? = null,
+    val isPlaying: Boolean = false,
+    val playbackPosition: Int = 0,
+    val playbackTotal: Int = 0,
+    val playbackRate: PlaybackRate = PlaybackRate.NORMAL_SPEED
 )
 
 internal data class RdsBlockStatus(
@@ -136,6 +159,9 @@ class MainViewModel : ViewModel() {
     private val allLines = mutableListOf<String>()
     private var lastLoggedFrame: String? = null
     private val rdsDecoder = RdsDecoder()
+    private var playbackFrames: List<String> = emptyList()
+    private var playbackJob: Job? = null
+    private var savedLogLoadJob: Job? = null
 
     private val rdsSpyDataRegex = Regex("^(?:[0-9a-fA-F]{4}|----){4}$")
     private val timestampFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss", Locale.getDefault())
@@ -217,6 +243,8 @@ class MainViewModel : ViewModel() {
         if (_uiState.value.isRunning) return
 
         userStopped = false
+        playbackJob?.cancel()
+        savedLogLoadJob?.cancel()
         resetLog()
         connectTefWifi(trimmedIp)
     }
@@ -230,8 +258,151 @@ class MainViewModel : ViewModel() {
     }
 
     fun clearLines() {
+        playbackJob?.cancel()
+        savedLogLoadJob?.cancel()
         resetLog()
     }
+
+    fun setPlaybackRate(rate: PlaybackRate) {
+        _uiState.update { it.copy(playbackRate = rate) }
+    }
+
+    fun togglePlayback() {
+        if (_uiState.value.isPlaying) {
+            playbackJob?.cancel()
+            _uiState.update { it.copy(isPlaying = false) }
+        } else if (playbackFrames.isNotEmpty() && _uiState.value.playbackPosition < playbackFrames.size) {
+            startPlayback()
+        } else if (playbackFrames.isNotEmpty()) {
+            val name = _uiState.value.loadedSpyLog
+            val frames = playbackFrames
+            resetLog()
+            playbackFrames = frames
+            _uiState.update { it.copy(loadedSpyLog = name, playbackTotal = frames.size) }
+            startPlayback()
+        }
+    }
+
+    fun loadSavedSpyLog(context: Context, name: String) {
+        if (_uiState.value.isRunning) {
+            sendMessage("Stop capture before loading a log")
+            return
+        }
+        playbackJob?.cancel()
+        savedLogLoadJob?.cancel()
+        _uiState.update { it.copy(isLoadingSpyLog = true, isPlaying = false) }
+        savedLogLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val frames = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val uri = findSharedLogUri(context, name)
+                        ?: throw IOException("Could not find the saved log")
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use(::readSpyFrames)
+                        ?: throw IOException("Could not open the saved log")
+                } else {
+                    val file = File(logDirectory(context), name)
+                    if (!file.isFile) throw IOException("Could not find the saved log")
+                    file.inputStream().bufferedReader().use(::readSpyFrames)
+                }
+                beginPlayback(name, frames)
+            } catch (e: IOException) {
+                _uiState.update { it.copy(isLoadingSpyLog = false) }
+                sendMessage("Failed to load log: ${e.localizedMessage ?: "file error"}")
+            } catch (e: SecurityException) {
+                _uiState.update { it.copy(isLoadingSpyLog = false) }
+                sendMessage("Failed to load log: ${e.localizedMessage ?: "permission denied"}")
+            }
+        }
+    }
+
+    fun loadSpyLog(context: Context, uri: Uri) {
+        if (_uiState.value.isRunning) {
+            sendMessage("Stop capture before loading a log")
+            return
+        }
+        playbackJob?.cancel()
+        savedLogLoadJob?.cancel()
+        _uiState.update { it.copy(isLoadingSpyLog = true, isPlaying = false) }
+        savedLogLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val name = queryDisplayName(context, uri)
+                if (!name.endsWith(".spy", ignoreCase = true)) {
+                    throw IOException("Select a .spy file")
+                }
+                val frames = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader()
+                    ?.use(::readSpyFrames)
+                    ?: throw IOException("Could not open the selected file")
+                beginPlayback(name, frames)
+            } catch (e: IOException) {
+                _uiState.update { it.copy(isLoadingSpyLog = false) }
+                sendMessage("Failed to load log: ${e.localizedMessage ?: "file error"}")
+            } catch (e: SecurityException) {
+                _uiState.update { it.copy(isLoadingSpyLog = false) }
+                sendMessage("Failed to load log: ${e.localizedMessage ?: "permission denied"}")
+            }
+        }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) return cursor.getString(index)
+                }
+            }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "selected file"
+    }
+
+    private fun beginPlayback(name: String, frames: List<String>) {
+        if (frames.isEmpty()) throw IOException("The file contains no valid RDS Spy frames")
+        resetLog()
+        playbackFrames = frames
+        _uiState.update {
+            it.copy(
+                loadedSpyLog = name,
+                isLoadingSpyLog = false,
+                isPlaying = true,
+                playbackTotal = frames.size,
+                playbackRate = PlaybackRate.NORMAL_SPEED
+            )
+        }
+        startPlayback()
+    }
+
+    private fun startPlayback() {
+        playbackJob?.cancel()
+        _uiState.update { it.copy(isPlaying = true) }
+        playbackJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val position = _uiState.value.playbackPosition
+                val frame = playbackFrames.getOrNull(position) ?: break
+                handleIncomingPayload("G:\n$frame\n")
+                _uiState.update { it.copy(playbackPosition = position + 1) }
+                playbackDelayMillis(_uiState.value.playbackRate)
+                    .takeIf { it > 0L }
+                    ?.let { delay(it) }
+            }
+            _uiState.update { it.copy(isPlaying = false) }
+        }
+    }
+
+    @VisibleForTesting
+    internal fun parseSpyFrame(line: String): String? {
+        val payload = line.substringAfterLast("G:").substringBefore('@')
+            .filterNot(Char::isWhitespace)
+        if (!rdsSpyDataRegex.matches(payload)) return null
+        return payload.uppercase(Locale.ROOT)
+    }
+
+    private fun readSpyFrames(reader: BufferedReader): List<String> =
+        reader.lineSequence().mapNotNull(::parseSpyFrame).toList()
+
+    @VisibleForTesting
+    internal fun playbackDelayMillis(rate: PlaybackRate): Long =
+        rate.speedMultiplier
+            ?.let { (104_000.0 / (1187.5 * it)).roundToLong() }
+            ?: 0L
 
     fun saveToFile(context: Context, metadata: SaveMetadata) {
         val snapshot = _uiState.value
@@ -448,6 +619,22 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    private fun findSharedLogUri(context: Context, name: String): Uri? {
+        val cursor = context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+            arrayOf(name, sharedLogRelativePath),
+            null
+        ) ?: return null
+        return cursor.use {
+            if (!it.moveToFirst()) return null
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI.buildUpon()
+                .appendPath(it.getLong(0).toString())
+                .build()
+        }
+    }
+
     @VisibleForTesting
     internal fun listSavedLogs(directory: File): List<SavedLogInfo>? {
         if (!directory.exists()) return emptyList()
@@ -497,9 +684,15 @@ class MainViewModel : ViewModel() {
                     totalLines = 0,
                     receivedBlockCount = 0,
                     errorBlockCount = 0,
-                    decodedServices = emptyList()
+                    decodedServices = emptyList(),
+                    isLoadingSpyLog = false,
+                    loadedSpyLog = null,
+                    isPlaying = false,
+                    playbackPosition = 0,
+                    playbackTotal = 0
                 )
             }
+            playbackFrames = emptyList()
         }
     }
 

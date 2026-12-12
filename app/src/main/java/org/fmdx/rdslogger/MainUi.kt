@@ -37,6 +37,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -94,6 +96,9 @@ fun MainScreen(
     onSave: (SaveMetadata) -> Unit,
     onOpenLogs: () -> Boolean,
     onLoadSavedLogs: () -> Unit,
+    onLoadSavedLog: (String) -> Unit,
+    onPlaybackRateChange: (PlaybackRate) -> Unit,
+    onTogglePlayback: () -> Unit,
     onClear: () -> Unit,
     onQuit: () -> Unit,
     modifier: Modifier = Modifier
@@ -236,19 +241,46 @@ fun MainScreen(
                         Text("Quit")
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        if (!onOpenLogs()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!onOpenLogs()) {
+                                showSavedLogs = true
+                                onLoadSavedLogs()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = !state.isSaving
+                    ) {
+                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open logs folder")
+                    }
+                    OutlinedButton(
+                        onClick = {
                             showSavedLogs = true
                             onLoadSavedLogs()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.isSaving
-                ) {
-                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open logs folder")
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = !state.isSaving && !state.isLoadingSpyLog
+                    ) {
+                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Load .spy files")
+                    }
+                }
+                if (state.isLoadingSpyLog) {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+                }
+                if (state.loadedSpyLog != null) {
+                    SpyPlaybackCard(
+                        state = state,
+                        onPlaybackRateChange = onPlaybackRateChange,
+                        onTogglePlayback = onTogglePlayback
+                    )
                 }
             }
 
@@ -315,7 +347,7 @@ fun MainScreen(
         BackHandler { showSavedLogs = false }
         AlertDialog(
             onDismissRequest = { showSavedLogs = false },
-            title = { Text("Saved logs") },
+            title = { Text("Load .spy files") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -336,6 +368,10 @@ fun MainScreen(
                                     headlineContent = { Text(log.name) },
                                     supportingContent = {
                                         Text("${log.sizeBytes} bytes")
+                                    },
+                                    modifier = Modifier.clickable {
+                                        onLoadSavedLog(log.name)
+                                        showSavedLogs = false
                                     }
                                 )
                                 HorizontalDivider()
@@ -350,6 +386,80 @@ fun MainScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SpyPlaybackCard(
+    state: UiState,
+    onPlaybackRateChange: (PlaybackRate) -> Unit,
+    onTogglePlayback: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = state.loadedSpyLog.orEmpty(),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${state.playbackPosition} / ${state.playbackTotal} groups",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(onClick = onTogglePlayback, enabled = !state.isLoadingSpyLog) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (state.isPlaying) "Pause" else "Play")
+                }
+            }
+            Text(
+                "Playback: ${state.playbackRate.label}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Slider(
+                value = state.playbackRate.ordinal.toFloat(),
+                onValueChange = { onPlaybackRateChange(PlaybackRate.atSliderPosition(it)) },
+                valueRange = 0f..PlaybackRate.entries.lastIndex.toFloat(),
+                steps = PlaybackRate.entries.size - 2,
+                enabled = !state.isLoadingSpyLog
+            )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                PlaybackRate.entries.forEach { rate ->
+                    val label = when (rate) {
+                        PlaybackRate.HALF_SPEED -> "0.5x"
+                        PlaybackRate.NORMAL_SPEED -> "1x"
+                        PlaybackRate.DOUBLE_SPEED -> "2x"
+                        PlaybackRate.LOAD_ALL -> "Load all"
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (rate == state.playbackRate) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -921,6 +1031,9 @@ private fun MainScreenPreview() {
             onSave = {},
             onOpenLogs = { false },
             onLoadSavedLogs = {},
+            onLoadSavedLog = {},
+            onPlaybackRateChange = {},
+            onTogglePlayback = {},
             onClear = {},
             onQuit = {}
         )

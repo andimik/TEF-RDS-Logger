@@ -19,7 +19,8 @@ Based on some initial code and idea from Andreas Mikula.
 1) Launch the app on the same Wi-Fi network as the TEF6686_ESP32 receiver. The app listens for five seconds for TEF logbook broadcasts on UDP port 9100 and fills in the receiver IP when it discovers one. If multiple receivers broadcast, choose one from the popup.
 2) Tap **Start** to begin capturing over TCP port 7373. If discovery does not find the receiver, enter its IP manually before tapping **Start**.
 3) Switch to **Capture** to view incoming hex blocks and **Decode** for parsed services.  
-4) Stop capture, then tap **Save**, enter the log's user name, town, optional notes, and frequency in MHz, and confirm to write a timestamped `.spy` log in `Download/TEF RDS Logger`. These metadata fields are prefilled from the previous save and can be changed for each file. Tap **Open logs folder** to open that folder in the file manager.
+4) Stop capture, then tap **Save**, enter the log's user name, town, optional notes, and frequency in MHz, and confirm to write a timestamped `.spy` log in `Download/TEF RDS Logger`. These metadata fields are prefilled from the previous save and can be changed for each file. Tap **Open logs folder** to open that folder in the file manager, or **Load .spy files** to choose a `.spy` file from the app's logs folder.
+5) Loaded logs decode in the app at **1x speed** by default. Use **Pause/Play** and the four-stage slider to choose **0.5x**, **1x**, **2x**, or **Load all** (decode the complete file without waiting). 1x matches live speed (**1,187.5 bit/s**, about 88 ms per 104-bit group).
 
 ## Logging behavior
 - The decoder processes every received frame, while the capture log omits consecutive identical frames to avoid duplicate rows.

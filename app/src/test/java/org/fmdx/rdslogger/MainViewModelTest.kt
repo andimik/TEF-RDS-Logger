@@ -100,6 +100,26 @@ class MainViewModelTest {
     }
 
     @Test
+    fun parseSpyFrame_acceptsSpyRowsAndSkipsMetadata() {
+        assertEquals(
+            "1A2B3C4D5E6F7A7B",
+            viewModel.parseSpyFrame("1a2b 3c4d 5e6f 7a7b @2024/10/08 12:00:00")
+        )
+        assertEquals(null, viewModel.parseSpyFrame("""<recorder="TEF-RDS-Logger">"""))
+        assertEquals(null, viewModel.parseSpyFrame("1A2B 3C4D invalid"))
+    }
+
+    @Test
+    fun playbackDelayMillis_matchesFourPlaybackRates() {
+        assertEquals(175L, viewModel.playbackDelayMillis(PlaybackRate.HALF_SPEED))
+        assertEquals(88L, viewModel.playbackDelayMillis(PlaybackRate.NORMAL_SPEED))
+        assertEquals(44L, viewModel.playbackDelayMillis(PlaybackRate.DOUBLE_SPEED))
+        assertEquals(0L, viewModel.playbackDelayMillis(PlaybackRate.LOAD_ALL))
+        assertEquals(PlaybackRate.NORMAL_SPEED, UiState().playbackRate)
+        assertEquals(PlaybackRate.LOAD_ALL, PlaybackRate.atSliderPosition(3f))
+    }
+
+    @Test
     fun handleIncomingPayload_countsCrcErrorsIncludingSuppressedDuplicateGroups() {
         val group = "1A2B----5E6F7A7B"
         viewModel.handleIncomingPayload("G:\n$group\n")

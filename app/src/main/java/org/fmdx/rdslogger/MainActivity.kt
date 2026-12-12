@@ -35,6 +35,9 @@ class MainActivity : ComponentActivity() {
         )
         viewModel.updateSaveMetadata(saveMetadata)
         viewModel.startIpDiscovery(applicationContext)
+        if (savedInstanceState == null) {
+            loadSpyIntent(intent)
+        }
 
         setContent {
             TefRdsLoggerTheme {
@@ -75,10 +78,25 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenLogs = ::openLogsFolder,
                     onLoadSavedLogs = { viewModel.loadSavedLogs(applicationContext) },
+                    onLoadSavedLog = { viewModel.loadSavedSpyLog(applicationContext, it) },
+                    onPlaybackRateChange = viewModel::setPlaybackRate,
+                    onTogglePlayback = viewModel::togglePlayback,
                     onClear = viewModel::clearLines,
                     onQuit = { finish() }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        loadSpyIntent(intent)
+    }
+
+    private fun loadSpyIntent(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) {
+            intent.data?.let { viewModel.loadSpyLog(applicationContext, it) }
         }
     }
 
@@ -94,13 +112,14 @@ class MainActivity : ComponentActivity() {
         )
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
         return try {
             startActivity(intent)
             true
         } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
             false
         }
     }
