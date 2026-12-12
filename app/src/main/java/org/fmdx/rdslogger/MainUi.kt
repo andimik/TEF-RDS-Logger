@@ -2,6 +2,7 @@ package org.fmdx.rdslogger
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -11,7 +12,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -48,12 +52,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -626,28 +633,10 @@ private fun CaptureCard(state: UiState, listState: LazyListState) {
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
-            val errorRate = if (state.receivedBlockCount == 0L) {
-                "—"
-            } else {
-                val percent = state.errorBlockCount * 100.0 / state.receivedBlockCount
-                String.format(Locale.getDefault(), "%.1f%%", percent)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "CRC block error rate",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Text(
-                    text = errorRate,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
+            CrcBlockErrorRateRow(state)
+            RdsBlockStatusIndicators(
+                parseRdsBlockStatuses(state.lines.lastOrNull().orEmpty())
+            )
             if (state.lines.isEmpty()) {
                 Text(
                     text = "Waiting for RDS groups…",
@@ -676,6 +665,42 @@ private fun CaptureCard(state: UiState, listState: LazyListState) {
 }
 
 @Composable
+private fun RdsBlockStatusIndicators(statuses: List<RdsBlockStatus>?) {
+    val validColor = Color(0xFF4CAF50)
+    val invalidColor = MaterialTheme.colorScheme.error
+    val dotSize =
+        (MaterialTheme.typography.bodyMedium.fontSize.value * LocalDensity.current.fontScale).dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf("A", "B", "C", "D").forEachIndexed { index, label ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Box(
+                    modifier = Modifier
+                        .size(dotSize)
+                        .background(
+                            color = if (statuses?.getOrNull(index)?.isValid == true) validColor else invalidColor,
+                            shape = CircleShape
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DecodeCard(state: UiState) {
     val decoded = state.decodedServices
     Card(
@@ -683,10 +708,19 @@ private fun DecodeCard(state: UiState) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+        CrcBlockErrorRateRow(
+            state = state,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+        RdsBlockStatusIndicators(
+            parseRdsBlockStatuses(state.lines.lastOrNull().orEmpty())
+        )
         if (decoded.isEmpty()) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                     .padding(16.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -697,14 +731,15 @@ private fun DecodeCard(state: UiState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(decoded) { item ->
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(decoded) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -716,13 +751,17 @@ private fun DecodeCard(state: UiState) {
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "PI ${item.pi}",
+                                text = item.pi,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             item.ps?.let {
-                                Text("PS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    text = it.replace(' ', '_'),
+                                    style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = 2.sp),
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             item.longPs?.takeIf { it.isNotEmpty() }?.let {
                                 Text("Long PS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -735,16 +774,24 @@ private fun DecodeCard(state: UiState) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (item.eon.isNotEmpty()) {
-                                Text("EON services", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(item.eon.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
                             item.tp?.let { Text(if (it) "TP" else "No TP", style = MaterialTheme.typography.bodySmall) }
                             item.ta?.let { Text(if (it) "TA" else "No TA", style = MaterialTheme.typography.bodySmall) }
+                            if (item.tmc) Text("TMC", style = MaterialTheme.typography.bodySmall)
                             item.ms?.let { Text(if (it) "Music" else "Speech", style = MaterialTheme.typography.bodySmall) }
-                            if (item.rt?.isNotEmpty() == true) {
+                            val rtA = item.rtA.orEmpty()
+                            val rtB = item.rtB.orEmpty()
+                            if (rtA.isNotEmpty() || rtB.isNotEmpty()) {
                                 Text("Radiotext:", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(item.rt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "A: $rtA",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    "B: $rtB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             item.ptyn?.let {
                                 Text("PTYN: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -757,11 +804,19 @@ private fun DecodeCard(state: UiState) {
                             }
                             item.ecc?.let {
                                 Text("ECC", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text("%02X".format(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "%02X (%s)".format(it, item.eccCountry ?: "Unknown"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             item.lic?.let {
                                 Text("LIC", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "%02X (%s)".format(it, item.licLanguage ?: "Unknown"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             item.pin?.let {
                                 Text("PIN", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -781,18 +836,66 @@ private fun DecodeCard(state: UiState) {
                                 Text("CT", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (item.eon.isNotEmpty()) {
-                                Text("EON", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Text(item.eon.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
                             if (item.af.isNotEmpty()) {
-                                Text("AF list: ${item.af.joinToString()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "AF list: ${
+                                        item.af.sortedBy {
+                                            it.toDoubleOrNull() ?: Double.POSITIVE_INFINITY
+                                        }.joinToString()
+                                    }",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (item.afMethodB.isNotEmpty()) {
+                                Text("AF Method B", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                item.afMethodB.entries
+                                    .sortedBy { it.key.toDoubleOrNull() ?: Double.POSITIVE_INFINITY }
+                                    .forEach { (transmitter, alternatives) ->
+                                        Text(
+                                            "$transmitter -> ${
+                                                alternatives.sortedBy {
+                                                    it.toDoubleOrNull() ?: Double.POSITIVE_INFINITY
+                                                }.joinToString()
+                                            }",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+}
+
+@Composable
+private fun CrcBlockErrorRateRow(state: UiState, modifier: Modifier = Modifier) {
+    val errorRate = if (state.receivedBlockCount == 0L) {
+        "—"
+    } else {
+        val percent = state.errorBlockCount * 100.0 / state.receivedBlockCount
+        String.format(Locale.getDefault(), "%.1f%%", percent)
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "CRC block error rate",
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge
+        )
+        Text(
+            text = errorRate,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge
+        )
     }
 }
 

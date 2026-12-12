@@ -22,6 +22,14 @@ class MainViewModelTest {
     }
 
     @Test
+    fun parseRdsBlockStatuses_marksErasedBlocksInvalid() {
+        val statuses = parseRdsBlockStatuses("1A2B ---- 5E6F 7A7B @2026/12/12 14:40:00")
+
+        assertEquals(listOf(true, false, true, true), statuses?.map { it.isValid })
+        assertEquals(null, parseRdsBlockStatuses("1A2B ---- 5E6F"))
+    }
+
+    @Test
     fun buildFileName_usesFirstBlockPrefix() {
         val fileName = viewModel.buildFileName(listOf("1A2B 3C4D 5E6F 7A7B @2024/10/08 12:00:00"))
 
@@ -105,6 +113,19 @@ class MainViewModelTest {
         viewModel.handleIncomingPayload("G:\nRESET-------\n")
         assertEquals(0L, viewModel.uiState.value.receivedBlockCount)
         assertEquals(0L, viewModel.uiState.value.errorBlockCount)
+    }
+
+    @Test
+    fun clearLines_clearsDecodedServicesAndResetsDecoder() {
+        viewModel.handleIncomingPayload("G:\n1A2B3C4D5E6F7A7B\n")
+        assertEquals(listOf("1A2B"), viewModel.uiState.value.decodedServices.map { it.pi })
+
+        viewModel.clearLines()
+
+        assertTrue(viewModel.uiState.value.decodedServices.isEmpty())
+        assertEquals(0L, viewModel.uiState.value.receivedBlockCount)
+        viewModel.handleIncomingPayload("G:\n2A2B3C4D5E6F7A7B\n")
+        assertEquals(listOf("2A2B"), viewModel.uiState.value.decodedServices.map { it.pi })
     }
 
     @Test

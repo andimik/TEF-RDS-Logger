@@ -65,6 +65,28 @@ data class UiState(
     val savedLogs: List<SavedLogInfo> = emptyList()
 )
 
+internal data class RdsBlockStatus(
+    val value: String,
+    val isValid: Boolean
+)
+
+internal fun parseRdsBlockStatuses(line: String): List<RdsBlockStatus>? {
+    val payload = line.substringBefore('@').filterNot(Char::isWhitespace)
+    if (payload.length != 16) return null
+
+    val blocks = payload.chunked(4)
+    if (blocks.any { block ->
+            block != "----" && block.any { char ->
+                char !in '0'..'9' && char.uppercaseChar() !in 'A'..'F'
+            }
+        }
+    ) {
+        return null
+    }
+
+    return blocks.map { block -> RdsBlockStatus(block, block != "----") }
+}
+
 data class SaveMetadata(
     val userName: String = "",
     val location: String = "",
@@ -167,6 +189,11 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    private fun afFrequency(value: Int): String {
+        val frequency = 87.5 + (value.toDouble() / 10.0)
+        return "%.1f".format(Locale.US, frequency)
+    }
+
     fun selectDiscoveredIp(ip: String) {
         if (ip !in _uiState.value.discoveredIps) return
         _uiState.update { it.copy(ipAddress = ip, discoveredIps = emptyList()) }
@@ -203,18 +230,7 @@ class MainViewModel : ViewModel() {
     }
 
     fun clearLines() {
-        synchronized(allLines) {
-            allLines.clear()
-            lastLoggedFrame = null
-        }
-        _uiState.update {
-            it.copy(
-                lines = emptyList(),
-                totalLines = 0,
-                receivedBlockCount = 0,
-                errorBlockCount = 0
-            )
-        }
+        resetLog()
     }
 
     fun saveToFile(context: Context, metadata: SaveMetadata) {
@@ -469,19 +485,21 @@ class MainViewModel : ViewModel() {
     }
 
     private fun resetLog() {
-        synchronized(allLines) {
-            allLines.clear()
-            lastLoggedFrame = null
-        }
-        rdsDecoder.reset()
-        _uiState.update {
-            it.copy(
-                lines = emptyList(),
-                totalLines = 0,
-                receivedBlockCount = 0,
-                errorBlockCount = 0,
-                decodedServices = emptyList()
-            )
+        synchronized(rdsDecoder) {
+            synchronized(allLines) {
+                allLines.clear()
+                lastLoggedFrame = null
+            }
+            rdsDecoder.reset()
+            _uiState.update {
+                it.copy(
+                    lines = emptyList(),
+                    totalLines = 0,
+                    receivedBlockCount = 0,
+                    errorBlockCount = 0,
+                    decodedServices = emptyList()
+                )
+            }
         }
     }
 
@@ -579,17 +597,19 @@ class MainViewModel : ViewModel() {
                 if (dataLine.startsWith("RESET")) {
                     resetLog()
                 } else if (rdsSpyDataRegex.matches(dataLine)) {
-                    val errorBlocks = dataLine.chunked(4).count { it == "----" }
-                    _uiState.update {
-                        it.copy(
-                            receivedBlockCount = it.receivedBlockCount + 4,
-                            errorBlockCount = it.errorBlockCount + errorBlocks
-                        )
-                    }
-                    appendLine(formatLine(dataLine))
-                    rdsDecoder.ingest(dataLine)?.let {
-                        _uiState.update { current ->
-                            current.copy(decodedServices = rdsDecoder.snapshots())
+                    synchronized(rdsDecoder) {
+                        val errorBlocks = dataLine.chunked(4).count { it == "----" }
+                        _uiState.update {
+                            it.copy(
+                                receivedBlockCount = it.receivedBlockCount + 4,
+                                errorBlockCount = it.errorBlockCount + errorBlocks
+                            )
+                        }
+                        appendLine(formatLine(dataLine))
+                        rdsDecoder.ingest(dataLine)?.let {
+                            _uiState.update { current ->
+                                current.copy(decodedServices = rdsDecoder.snapshots())
+                            }
                         }
                     }
                 }
@@ -624,18 +644,19 @@ class MainViewModel : ViewModel() {
             val state = services.getOrPut(pi) { RdsServiceState(pi) }
             state.pty = pty
             state.tp = tp
-            state.ta = ta
+            if (groupType == 0) state.ta = ta
 
             when (groupType) {
                 0 -> handleBasicTuning(state, words, versionB)
                 2 -> handleRadiotext(state, words, versionB)
                 10 -> handlePtyn(state, words)
-                3 -> handleOda(words)
+                3 -> handleOda(state, words)
                 1 -> {
                     handlePin(state, words, versionB)
                     handleSlowLabeling(state, words, versionB)
                 }
                 11 -> handleRtPlus(state, words, versionB)
+                8 -> if (!versionB) state.tmc = true
                 14 -> handleEon(state, words, versionB)
                 15 -> handleLongPs(state, words, versionB)
                 4 -> handleCt(state, words, versionB)
@@ -649,19 +670,26 @@ class MainViewModel : ViewModel() {
                     pi = state.pi,
                     ps = state.psString(),
                     rt = state.rtString(),
+                    rtAB = state.rtAB,
+                    rtA = state.rtAString(),
+                    rtB = state.rtBString(),
                     pty = state.pty,
                     ptyLabel = state.pty?.let { ptyLabels[it] },
                     tp = state.tp,
                     ta = state.ta,
                     ms = state.ms,
-                    af = state.afList(),
+                    af = if (state.afMethod == AfMethod.B) emptyList() else state.afList(),
+                    afMethodB = state.afMethodBList(),
                     longPs = state.longPsString(),
                     rtPlus = state.rtPlusTags.toList(),
                     ptyn = state.ptynString(),
                     di = state.diFlags(),
                     eon = state.eonList(),
                     ecc = state.ecc,
+                    eccCountry = state.ecc?.let { lookupEccCountry(state.pi, it) },
                     lic = state.lic,
+                    licLanguage = state.lic?.let { licLanguages[it] ?: "Unknown" },
+                    tmc = state.tmc,
                     pin = state.pin,
                     ct = state.ct
                 )
@@ -684,45 +712,99 @@ class MainViewModel : ViewModel() {
                 .takeLast(2)
                 .forEachIndexed { idx, code ->
                     val pos = segment * 2 + idx
-                    if (pos < psChars.size && code in 0x20..0x7E) {
-                        psChars[pos] = code.toChar()
+                    if (pos < psChars.size) {
+                        mapValidChar(code)?.let { psChars[pos] = it }
                     }
                 }
             state.ps = psChars.joinToString("")
-            // DI bit in block B (bit2) with segment address in bits0-1
-            val diIndex = words[1] and 0x3
-            val diValue = (words[1] shr 2) and 0x1
-            val diMutable = state.di.toMutableList()
-            if (diIndex in diMutable.indices) {
-                val previous = diMutable[diIndex]
-                diMutable[diIndex] = diValue
-                if (previous != diValue) {
-                    logDiUpdate(state.pi, diIndex, diValue, words)
+            if (!versionB) {
+                // DI is decoded from 0A groups; 0B still carries PS but no AF/DI updates.
+                val diIndex = words[1] and 0x3
+                val diValue = (words[1] shr 2) and 0x1
+                val diMutable = state.di.toMutableList()
+                if (diIndex in diMutable.indices) {
+                    val previous = diMutable[diIndex]
+                    diMutable[diIndex] = diValue
+                    if (previous != diValue) {
+                        logDiUpdate(state.pi, diIndex, diValue, words)
+                    }
                 }
+                state.di = diMutable
             }
-            state.di = diMutable
             state.updatePs()
 
             if (!versionB) {
-                val byte1 = c shr 8
-                val byte2 = c and 0xFF
-                decodeAfByte(state, byte1)
-                decodeAfByte(state, byte2)
+                handleAfPair(state, c shr 8, c and 0xFF)
+            }
+        }
+
+        private fun handleAfPair(state: RdsServiceState, first: Int, second: Int) {
+            val countCode = when {
+                first in 224..249 -> first
+                second in 224..249 -> second
+                else -> null
+            }
+            if (countCode != null) {
+                if (first in 224..249 && second in 1..204) {
+                    state.currentAfBHead = afFrequency(second)
+                }
+                if (state.afMethod == AfMethod.B) {
+                    state.afCount = countCode - 224
+                } else {
+                    state.afMethod = AfMethod.A
+                    decodeAfByte(state, first)
+                    decodeAfByte(state, second)
+                }
+                return
+            }
+
+            if (first in 1..204 && second in 1..204) {
+                val firstFrequency = afFrequency(first)
+                val secondFrequency = afFrequency(second)
+                val head = state.currentAfBHead
+                if (head != null && (firstFrequency == head || secondFrequency == head)) {
+                    state.afMethod = AfMethod.B
+                    state.afs.clear()
+                }
+                if (state.afMethod == AfMethod.B) {
+                    if (firstFrequency != head && head != null) {
+                        state.afMethodBFrequencies.getOrPut(head) { linkedSetOf() }.add(firstFrequency)
+                    }
+                    if (secondFrequency != head && head != null) {
+                        state.afMethodBFrequencies.getOrPut(head) { linkedSetOf() }.add(secondFrequency)
+                    }
+                } else if (state.afMethod == AfMethod.A) {
+                    decodeAfByte(state, first)
+                    decodeAfByte(state, second)
+                }
+                return
+            }
+
+            if (state.afMethod == AfMethod.A) {
+                decodeAfByte(state, first)
+                decodeAfByte(state, second)
             }
         }
 
         private fun decodeAfByte(state: RdsServiceState, value: Int) {
             when {
                 value in 1..204 -> {
-                    if (state.afCount > 0 && state.afs.size >= state.afCount) return
-                    val freq = 87.5 + (value.toDouble() / 10.0)
-                    state.afs.add("%.1f".format(Locale.US, freq))
+                    if (state.afCount <= 0 || state.afs.size >= state.afCount) return
+                    state.afs.add(afFrequency(value))
                 }
                 value in 224..249 -> {
-                    state.afCount = value - 224
-                    state.afs.clear()
+                    val count = value - 224
+                    if (state.afCount != count) {
+                        state.afCount = count
+                        state.afs.clear()
+                    }
                 }
             }
+        }
+
+        private fun afFrequency(value: Int): String {
+            val frequency = 87.5 + (value.toDouble() / 10.0)
+            return "%.1f".format(Locale.US, frequency)
         }
 
         private fun handleRadiotext(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
@@ -730,6 +812,11 @@ class MainViewModel : ViewModel() {
             if (abFlag != state.rtAB) {
                 state.rtAB = abFlag
                 state.clearRt()
+                if (abFlag) {
+                    state.clearRtB()
+                } else {
+                    state.clearRtA()
+                }
             }
             val segment = words[1] and 0x0F
             if (versionB) {
@@ -742,7 +829,8 @@ class MainViewModel : ViewModel() {
         }
 
         private fun writeRtChars(state: RdsServiceState, start: Int, chars: List<Int>) {
-            val rtChars = state.rt.toMutableList()
+            val target = if (state.rtAB) state.rtB else state.rtA
+            val rtChars = target.toMutableList()
             chars.forEachIndexed { idx, code ->
                 val pos = start + idx
                 if (pos in rtChars.indices) {
@@ -750,7 +838,13 @@ class MainViewModel : ViewModel() {
                     rtChars[pos] = ch
                 }
             }
-            state.rt = rtChars.joinToString("")
+            val updated = rtChars.joinToString("")
+            if (state.rtAB) {
+                state.rtB = updated
+            } else {
+                state.rtA = updated
+            }
+            state.rt = updated
         }
 
         private fun handlePtyn(state: RdsServiceState, words: List<Int>) {
@@ -767,11 +861,44 @@ class MainViewModel : ViewModel() {
             state.ptyn = ptynChars.joinToString("")
         }
 
-        private fun handleOda(words: List<Int>) {
+        private fun handleOda(state: RdsServiceState, words: List<Int>) {
             // Group 3A: AID in block D
             val aid = words[3]
             if (aid == rtPlusAid) hasRtPlus = true
+            if (aid in tmcAids) state.tmc = true
         }
+
+        private val tmcAids = setOf(0x1C00, 0x4D2C, 0x4D44, 0x4E2C)
+
+        private val licLanguages = mapOf(
+            0x00 to "Unknown", 0x01 to "Albanian", 0x02 to "Breton", 0x03 to "Catalan",
+            0x04 to "Croatian", 0x05 to "Welsh", 0x06 to "Czech", 0x07 to "Danish",
+            0x08 to "German", 0x09 to "English", 0x0A to "Spanish", 0x0B to "Esperanto",
+            0x0C to "Estonian", 0x0D to "Basque", 0x0E to "Faroese", 0x0F to "French",
+            0x10 to "Frisian", 0x11 to "Irish", 0x12 to "Gaelic", 0x13 to "Galician",
+            0x14 to "Icelandic", 0x15 to "Italian", 0x16 to "Lappish", 0x17 to "Latin",
+            0x18 to "Latvian", 0x19 to "Luxembourgish", 0x1A to "Lithuanian", 0x1B to "Hungarian",
+            0x1C to "Maltese", 0x1D to "Dutch", 0x1E to "Norwegian", 0x1F to "Occitan",
+            0x20 to "Polish", 0x21 to "Portuguese", 0x22 to "Romanian", 0x23 to "Romansh",
+            0x24 to "Serbian", 0x25 to "Slovak", 0x26 to "Slovene", 0x27 to "Finnish",
+            0x28 to "Swedish", 0x29 to "Turkish", 0x2A to "Flemish", 0x2B to "Walloon",
+            0x40 to "Background sound / Clean feed", 0x45 to "Zulu", 0x46 to "Vietnamese",
+            0x47 to "Uzbek", 0x48 to "Urdu", 0x49 to "Ukrainian", 0x4A to "Thai",
+            0x4B to "Telugu", 0x4C to "Tatar", 0x4D to "Tamil", 0x4E to "Tajik",
+            0x4F to "Swahili", 0x50 to "Sranan Tongo", 0x51 to "Somali", 0x52 to "Sinhalese",
+            0x53 to "Shona", 0x54 to "Serbo-Croatian", 0x55 to "Ruthenian", 0x56 to "Russian",
+            0x57 to "Quechua", 0x58 to "Pashto", 0x59 to "Punjabi", 0x5A to "Persian",
+            0x5B to "Papiamento", 0x5C to "Oriya", 0x5D to "Nepali", 0x5E to "Ndebele",
+            0x5F to "Marathi", 0x60 to "Moldovan", 0x61 to "Malay", 0x62 to "Malagasy",
+            0x63 to "Macedonian", 0x64 to "Laotian", 0x65 to "Korean", 0x66 to "Khmer",
+            0x67 to "Kazakh", 0x68 to "Kannada", 0x69 to "Japanese", 0x6A to "Indonesian",
+            0x6B to "Hindi", 0x6C to "Hebrew", 0x6D to "Hausa", 0x6E to "Guarani",
+            0x6F to "Gujarati", 0x70 to "Greek", 0x71 to "Georgian", 0x72 to "Fulah",
+            0x73 to "Dari", 0x74 to "Chuvash", 0x75 to "Chinese", 0x76 to "Burmese",
+            0x77 to "Bulgarian", 0x78 to "Bengali", 0x79 to "Belarusian", 0x7A to "Bambara",
+            0x7B to "Azerbaijani", 0x7C to "Assamese", 0x7D to "Armenian", 0x7E to "Arabic",
+            0x7F to "Amharic"
+        )
 
         private fun handlePin(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
             if (versionB) return
@@ -781,14 +908,67 @@ class MainViewModel : ViewModel() {
         private fun handleSlowLabeling(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
             if (versionB) return
             val blockC = words[2]
-            val blockD = words[3]
             val variant = (blockC shr 12) and 0x7
-            val data = ((blockC and 0xF) shl 8) or (blockD and 0xFF)
-            // Variant 0 of type 1A carries the Extended Country Code (ECC) per UECP/IEC 62106.
-            if (variant == 0) {
-                state.ecc = data and 0xFF
+            when (variant) {
+                0 -> state.ecc = blockC and 0xFF
+                3 -> state.lic = blockC and 0xFF
             }
         }
+
+        private fun lookupEccCountry(pi: String, ecc: Int): String {
+            // ECC is interpreted together with the PI's first hexadecimal digit.
+            val piCountryCode = pi.firstOrNull()?.digitToIntOrNull(16) ?: return "Unknown"
+            if (piCountryCode == 0) return "Unknown"
+            val row = eccCountryCodes[ecc]
+                ?: if (ecc == 0) eccCountryCodes.getValue(0xE0) else return "Unknown"
+            val countryCode = row.split('|').getOrNull(piCountryCode - 1) ?: return "Unknown"
+            if (countryCode == "--") return "Unknown"
+            return specialEccCountries[countryCode]
+                ?: Locale.Builder().setRegion(countryCode).build()
+                    .getDisplayCountry(Locale.ENGLISH).ifBlank { "Unknown" }
+        }
+
+        private val eccCountryCodes = mapOf(
+            0xA0 to "US|US|US|US|US|US|US|US|US|US|US|--|US|US|--",
+            0xA1 to "--|--|--|--|--|--|--|--|--|--|CA|CA|CA|CA|GL",
+            0xA2 to "AI|AG|BEQ|FK|BB|BZ|KY|CR|CU|AR|BR|BBM|BAN|GP|BS",
+            0xA3 to "BO|CO|JM|MQ|--|PY|NI|--|PA|DM|DO|CL|GD|TC|GY",
+            0xA4 to "GT|HN|AW|--|MS|TT|PE|SR|UY|KN|LC|SV|HT|VE|VG",
+            0xA5 to "--|--|--|--|--|--|--|--|--|--|MX|VC|MX|MX|MX",
+            0xA6 to "--|--|--|--|--|--|--|--|--|--|--|--|--|--|PM",
+            0xD0 to "CM|CF|DJ|MG|ML|AO|GQ|GA|GN|ZA|BF|CG|TG|BJ|MW",
+            0xD1 to "NA|LR|GH|MR|ST|CV|SN|GM|BI|SH|BW|KM|TZ|ET|NG",
+            0xD2 to "SL|ZW|MZ|UG|SZ|KE|SO|NE|TD|GW|CD|CI|--|ZM|ER",
+            0xD3 to "--|--|EH|CAB|RW|LS|--|SC|--|MU|--|SD|--|--|--",
+            0xD4 to "--|--|--|--|--|--|--|--|--|SS|--|--|--|--|--",
+            0xE0 to "DE|DZ|AD|IL|IT|BE|RU|PS|AL|AT|HU|MT|DE|--|EG",
+            0xE1 to "GR|CY|SM|CH|JO|FI|LU|BG|DK|GI|IQ|GB|LY|RO|FR",
+            0xE2 to "MA|CZ|PL|VA|SK|SY|TN|--|LI|IS|MC|LT|RS|ES|NO",
+            0xE3 to "ME|IE|TR|--|TJ|--|--|NL|LV|LB|AZ|HR|KZ|SE|BY",
+            0xE4 to "MD|EE|MK|--|--|UA|XK|PT|SI|AM|UZ|GE|--|TM|BA",
+            0xE5 to "--|--|KG|--|--|--|--|--|--|--|--|--|--|--|--",
+            0xF0 to "ACT|NSW|VIC|QLD|SAU|WAU|TAS|NT|SA|AF|MM|CN|KP|BH|MY",
+            0xF1 to "KI|BT|BD|PK|FJ|OM|NR|IR|NZ|SB|BN|LK|TW|KR|HK",
+            0xF2 to "KW|QA|KH|WS|IN|MO|VN|PH|JP|SG|MV|ID|AE|NP|VU",
+            0xF3 to "LA|TH|TO|--|--|--|--|CN|PG|--|YE|--|--|FM|MN",
+            0xF4 to "--|--|--|--|--|--|--|--|CN|--|MH|--|--|--|--"
+        )
+
+        private val specialEccCountries = mapOf(
+            "BEQ" to "Brazil / Ecuador",
+            "BBM" to "Brazil / Bermuda",
+            "BAN" to "Brazil / Netherlands Antilles",
+            "CAB" to "Cabinda",
+            "ACT" to "Australia (Australian Capital Territory)",
+            "NSW" to "Australia (New South Wales)",
+            "VIC" to "Australia (Victoria)",
+            "QLD" to "Australia (Queensland)",
+            "SAU" to "Australia (South Australia)",
+            "WAU" to "Australia (Western Australia)",
+            "TAS" to "Australia (Tasmania)",
+            "NT" to "Australia (Northern Territory)",
+            "XK" to "Kosovo"
+        )
 
         private fun handleEon(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
             if (versionB) return
@@ -856,28 +1036,45 @@ class MainViewModel : ViewModel() {
         }
 
         private fun handleLongPs(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
-            if (!versionB) return
-            val segment = words[1] and 0x0F
-            val chars = listOf(words[3] shr 8, words[3] and 0xFF)
-            val pos = segment * 2
-            val longPsChars = state.longPs.toMutableList()
+            if (versionB) return
+            val segment = words[1] and 0x7
+            val chars = listOf(
+                words[2] shr 8,
+                words[2] and 0xFF,
+                words[3] shr 8,
+                words[3] and 0xFF
+            )
+            val pos = segment * 4
             chars.forEachIndexed { idx, code ->
                 val target = pos + idx
-                if (target in longPsChars.indices) {
-                    val ch = mapValidChar(code) ?: return@forEachIndexed
-                    longPsChars[target] = ch
+                if (target in state.longPsBytes.indices) {
+                    state.longPsBytes[target] = code.toByte()
                 }
             }
-            state.longPs = longPsChars.joinToString("")
+            state.longPsSegments = state.longPsSegments or (1 shl segment)
         }
 
         private fun mapValidChar(code: Int): Char? {
-            return when (code) {
-                in 0x20..0x7E -> code.toChar()
-                0x00 -> ' '
-                else -> null
-            }
+            if (code !in 0x20..0xFF) return null
+            return ebuCharset[code - 0x20]
         }
+
+        private val ebuCharset = (
+            " !\"#¤%&'()*+,-./" +
+                "0123456789:;<=>?" +
+                "@ABCDEFGHIJKLMNO" +
+                "PQRSTUVWXYZ[\\]―_" +
+                "‖abcdefghijklmno" +
+                "pqrstuvwxyz{|}¯ " +
+                "áàéèíìóòúùÑÇŞβ¡Ĳ" +
+                "âäêëîïôöûüñçşǧıĳ" +
+                "ªα©‰Ǧěňőπ€£$←↑→↓" +
+                "º¹²³±İńűµ¿÷°¼½¾§" +
+                "ÁÀÉÈÍÌÓÒÚÙŘČŠŽÐĿ" +
+                "ÂÄÊËÎÏÔÖÛÜřčšžđŀ" +
+                "ÃÅÆŒŷÝÕØÞŊŔĆŚŹŦð" +
+                "ãåæœŵýõøþŋŕćśźŧ "
+            ).toCharArray()
 
         private fun mjdToDate(mjd: Int): java.time.LocalDate? {
             if (mjd <= 0) return null
@@ -910,6 +1107,8 @@ class MainViewModel : ViewModel() {
         var psRepeat: Int = 0,
         var psCommitted: String? = null,
         var rt: String = " ".repeat(64),
+        var rtA: String = " ".repeat(64),
+        var rtB: String = " ".repeat(64),
         var rtAB: Boolean = false,
         var ptyn: String = " ".repeat(8),
         val afs: MutableSet<String> = linkedSetOf(),
@@ -918,32 +1117,44 @@ class MainViewModel : ViewModel() {
         var tp: Boolean? = null,
         var ta: Boolean? = null,
         var ms: Boolean? = null,
-        var longPs: String = " ".repeat(64),
+        var tmc: Boolean = false,
+        val longPsBytes: MutableList<Byte> = MutableList(32) { ' '.code.toByte() },
+        var longPsSegments: Int = 0,
         val rtPlusTags: MutableList<String> = mutableListOf(),
         var di: List<Int> = listOf(-1, -1, -1, -1),
         val eonPis: MutableSet<String> = linkedSetOf(),
+        var afMethod: AfMethod? = null,
+        var currentAfBHead: String? = null,
+        val afMethodBFrequencies: MutableMap<String, MutableSet<String>> = linkedMapOf(),
         var ecc: Int? = null,
-        var lic: String? = null,
+        var lic: Int? = null,
         var pin: String? = null,
         var ct: String? = null
     ) {
-        fun psString(): String? = psCommitted ?: ps.trim().takeIf { it.isNotEmpty() }
+        fun psString(): String? = psCommitted ?: ps.takeIf { it.isNotBlank() }
         fun rtString(): String? = rt.trim().takeIf { it.isNotEmpty() }
+        fun rtAString(): String? = rtA.trim().takeIf { it.isNotEmpty() }
+        fun rtBString(): String? = rtB.trim().takeIf { it.isNotEmpty() }
         fun afList(): List<String> = afs.toList()
-        fun longPsString(): String? = longPs.trim().takeIf { it.isNotEmpty() }
+        fun afMethodBList(): Map<String, List<String>> =
+            afMethodBFrequencies.mapValues { (_, frequencies) -> frequencies.toList() }
+        fun longPsString(): String? {
+            if (longPsSegments != 0xFF) return null
+            val bytes = ByteArray(longPsBytes.size) { index -> longPsBytes[index] }
+            return String(bytes, Charsets.UTF_8).trimEnd().takeIf { it.isNotBlank() }
+        }
         fun ptynString(): String? = ptyn.trim().takeIf { it.isNotEmpty() }
         fun eonList(): List<String> = eonPis.toList()
         fun diFlags(): List<DiFlag> {
             if (di.none { it >= 0 }) return emptyList()
-            val labels = listOf("Stereo/Mono", "Artificial head", "Compressed", "Dynamic PTY")
+            val labels = listOf("Dynamic PTY", "Compressed", "Artificial head", "Stereo/Mono")
             val flags = mutableListOf<DiFlag>()
             di.forEachIndexed { idx, bit ->
                 if (bit >= 0 && idx in labels.indices) {
                     val value = when (idx) {
-                        0 -> if (bit == 1) "Stereo" else "Mono"
-                        1 -> if (bit == 1) "On" else "Off"
-                        2 -> if (bit == 1) "On" else "Off"
-                        3 -> if (bit == 1) "Dynamic" else "Static"
+                        0 -> if (bit == 1) "Dynamic" else "Static"
+                        1, 2 -> if (bit == 1) "On" else "Off"
+                        3 -> if (bit == 1) "Stereo" else "Mono"
                         else -> return@forEachIndexed
                     }
                     flags.add(DiFlag(labels[idx], value))
@@ -954,10 +1165,16 @@ class MainViewModel : ViewModel() {
         fun clearRt() {
             rt = " ".repeat(64)
         }
+        fun clearRtA() {
+            rtA = " ".repeat(64)
+        }
+        fun clearRtB() {
+            rtB = " ".repeat(64)
+        }
 
         fun updatePs() {
-            val candidate = ps.trim()
-            if (candidate.length < 4 || candidate.isBlank()) return
+            val candidate = ps
+            if (candidate.trim().length < 4 || candidate.isBlank()) return
             if (candidate != psCandidate) {
                 psCandidate = candidate
                 psRepeat = 1
@@ -1011,21 +1228,33 @@ data class RdsSnapshot(
     val pi: String,
     val ps: String?,
     val rt: String?,
+    val rtAB: Boolean = false,
+    val rtA: String? = null,
+    val rtB: String? = null,
     val pty: Int?,
     val ptyLabel: String?,
     val tp: Boolean?,
     val ta: Boolean?,
     val ms: Boolean?,
     val af: List<String>,
+    val afMethodB: Map<String, List<String>> = emptyMap(),
     val longPs: String? = null,
     val rtPlus: List<String> = emptyList(),
     val ptyn: String? = null,
     val di: List<DiFlag> = emptyList(),
     val eon: List<String> = emptyList(),
     val ecc: Int? = null,
-    val lic: String? = null,
+    val eccCountry: String? = null,
+    val lic: Int? = null,
+    val licLanguage: String? = null,
+    val tmc: Boolean = false,
     val pin: String? = null,
     val ct: String? = null
 )
 
 data class DiFlag(val label: String, val value: String)
+
+internal enum class AfMethod {
+    A,
+    B
+}
