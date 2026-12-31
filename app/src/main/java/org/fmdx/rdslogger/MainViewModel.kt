@@ -31,9 +31,14 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -165,6 +170,7 @@ class MainViewModel : ViewModel() {
 
     private val rdsSpyDataRegex = Regex("^(?:[0-9a-fA-F]{4}|----){4}$")
     private val timestampFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss", Locale.getDefault())
+    private val reportTimestampFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss", Locale.ROOT)
     private val filenameFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.getDefault())
     private val headerDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
     private val headerTimeFormatter = DateTimeFormatter.ofPattern("HH-mm-ss", Locale.ROOT)
@@ -420,21 +426,56 @@ class MainViewModel : ViewModel() {
 
         viewModelScope.launch(Dispatchers.IO) {
             val fileName = buildFileName(allSnapshot)
+            val createdAt = ZonedDateTime.now(ZoneId.systemDefault())
+            val decoderSnapshot = synchronized(rdsDecoder) {
+                rdsDecoder.snapshots() to rdsDecoder.groupCounts()
+            }
+            val currentPi = allSnapshot.lastOrNull()
+                ?.substringBefore('@')
+                ?.replace(" ", "")
+                ?.take(4)
+            val reportService = decoderSnapshot.first
+                .firstOrNull { it.pi == currentPi }
+                ?: decoderSnapshot.first.lastOrNull()
+            val receivedSince = allSnapshot.firstOrNull()
+                ?.substringAfter('@', "")
+                ?.takeIf(String::isNotBlank)
+                ?: createdAt.format(reportTimestampFormatter)
+            val report = buildSpyReport(
+                metadata = metadata,
+                service = reportService,
+                groupCounts = decoderSnapshot.second,
+                receivedBlockCount = snapshot.receivedBlockCount,
+                errorBlockCount = snapshot.errorBlockCount,
+                createdAt = createdAt,
+                receivedSince = receivedSince
+            )
             val linesToSave = buildList {
-                add(buildMetadataHeader(metadata, ZonedDateTime.now(ZoneId.systemDefault())))
+                add(buildMetadataHeader(metadata, createdAt))
                 addAll(allSnapshot)
             }
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     saveToSharedDownloads(context, fileName, linesToSave)
+                    saveToSharedDownloads(
+                        context,
+                        reportFileName(fileName),
+                        report,
+                        "text/plain"
+                    )
                 } else {
-                    val file = File(logDirectory(context), fileName)
-                    BufferedWriter(FileWriter(file)).use { writer ->
-                        linesToSave.forEach { writer.appendLine(it) }
+                    val directory = logDirectory(context)
+                    BufferedWriter(FileWriter(File(directory, fileName))).use { writer ->
+                        linesToSave.forEach(writer::appendLine)
+                    }
+                    BufferedWriter(
+                        FileWriter(File(directory, reportFileName(fileName)))
+                    ).use { writer ->
+                        report.forEach { writer.appendLine(it) }
                     }
                 }
-                sendMessage("Saved to file: $fileName")
+                sendMessage("Saved log and report: ${fileName.substringBeforeLast('.')}")
             } catch (e: IOException) {
                 sendMessage("Failed to save file: ${e.localizedMessage ?: "storage error"}")
             } catch (e: SecurityException) {
@@ -471,12 +512,17 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    private fun saveToSharedDownloads(context: Context, fileName: String, lines: List<String>) {
+    private fun saveToSharedDownloads(
+        context: Context,
+        fileName: String,
+        lines: List<String>,
+        mimeType: String = "application/vnd.fmdx.rds-spy"
+    ) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             // Avoid MediaStore appending a MIME-derived extension such as ".txt".
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.fmdx.rds-spy")
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, sharedLogRelativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
@@ -704,9 +750,18 @@ class MainViewModel : ViewModel() {
 
     @VisibleForTesting
     internal fun buildFileName(lines: List<String>): String {
-        val prefix = lines.firstOrNull()
-            ?.take(4)
-            ?.takeIf { it.all { ch -> ch.isLetterOrDigit() && ch != '-' } }
+        val prefix = lines.asSequence()
+            .mapNotNull { line ->
+                val candidate = line.substringBefore('@')
+                    .filterNot(Char::isWhitespace)
+                    .take(4)
+                candidate.takeIf { pi ->
+                    pi.length == 4 && pi.all { ch ->
+                        ch in '0'..'9' || ch.uppercaseChar() in 'A'..'F'
+                    }
+                }?.uppercase(Locale.ROOT)
+            }
+            .firstOrNull()
             ?: "rds"
         val timestamp = ZonedDateTime.now(ZoneId.systemDefault()).format(filenameFormatter)
         return "${prefix}_$timestamp.spy"
@@ -719,6 +774,132 @@ class MainViewModel : ViewModel() {
         val frequency = metadata.withNormalizedFrequency().frequency
         return """<recorder="${escapeXmlAttribute("TEF-RDS-Logger v${BuildConfig.VERSION_NAME}")}" date="$date" time="$time" source="1" name="${escapeXmlAttribute(metadata.userName)}" location="${escapeXmlAttribute(metadata.location)}" notes="${escapeXmlAttribute(metadata.notes)}" frequency="${escapeXmlAttribute(frequency)}">"""
     }
+
+    @VisibleForTesting
+    internal fun reportFileName(spyFileName: String): String =
+        "${spyFileName.substringBeforeLast('.', spyFileName)}.txt"
+
+    @VisibleForTesting
+    internal fun buildSpyReport(
+        metadata: SaveMetadata,
+        service: RdsSnapshot?,
+        groupCounts: LongArray,
+        receivedBlockCount: Long,
+        errorBlockCount: Long,
+        createdAt: ZonedDateTime,
+        receivedSince: String
+    ): List<String> {
+        val separator = "=".repeat(79)
+        val totalGroups = groupCounts.sum()
+        val frequency = metadata.withNormalizedFrequency().frequency.ifBlank { "unknown" }
+        val errorPercent = if (receivedBlockCount == 0L) {
+            "n/a"
+        } else {
+            String.format(
+                Locale.ROOT,
+                "%.1f%%",
+                errorBlockCount * 100.0 / receivedBlockCount
+            ).replace('.', ',')
+        }
+        val ptyText = service?.pty?.let { code ->
+            "${service.ptyLabel ?: "Unknown"} ($code)"
+        }.orEmpty()
+        val lines = mutableListOf(
+            separator,
+            "RDS Spy Report           * TEF RDS Logger *",
+            separator,
+            "Frequency       : $frequency MHz",
+            "Created         : ${createdAt.format(reportTimestampFormatter)}",
+            "Receiving since : $receivedSince",
+            "Best BER        : not available (not provided by receiver)",
+            "CRC block errors: $errorPercent ($errorBlockCount of $receivedBlockCount blocks)",
+            separator,
+            "",
+            "---/ Program \\-----------------------------------------------------------------",
+            "",
+            "PI   = ${service?.pi.orEmpty()}",
+            "PS   = ${service?.ps.orEmpty()}",
+            "TP   = ${service?.tp?.let { it.asRdsBit().toString() }.orEmpty()}   TA = ${service?.ta?.let { it.asRdsBit().toString() }.orEmpty()}",
+            "M/S  = ${service?.ms?.let { it.asRdsBit().toString() }.orEmpty()}",
+            "ECC  = ${service?.ecc?.let { "%02X".format(Locale.ROOT, it) }.orEmpty()}",
+            "LIC  = ${service?.lic?.let { "%02X".format(Locale.ROOT, it) }.orEmpty()}",
+            "DI   = ${service?.di?.joinToString(", ") { "${it.label}: ${it.value}" }.orEmpty()}",
+            "PIN  = ${service?.pin.orEmpty()}",
+            "PTY  = $ptyText",
+            "PTYN = ${service?.ptyn.orEmpty()}",
+            "",
+            "Clock Time = ${service?.ct.orEmpty()}",
+            "Time Error = ${service?.ctErrorText ?: service?.ctErrorSeconds?.let { String.format(Locale.ROOT, "%+d s", it) } ?: "not measured"}",
+            "",
+            "PS History:",
+            "",
+            "PTY History:",
+            "",
+            "---/ Radiotext \\---------------------------------------------------------------",
+            "",
+            "RT A/0  = ${formatReportText(service?.rtA)}",
+            "RT B/1  = ${formatReportText(service?.rtB)}",
+            "RT Flag = ${service?.rtAB?.let { it.asRdsBit().toString() }.orEmpty()}",
+            "",
+            "RT Plus:"
+        )
+        service?.rtPlus.orEmpty().forEachIndexed { index, tag ->
+            lines += "Tag ${index + 1}    = $tag"
+        }
+        lines += listOf(
+            "Raw Data = ${service?.rtPlusRawData?.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "not captured"}",
+            "",
+            "RT History:",
+            "",
+            "---/ Alternative Frequencies \\-------------------------------------------------",
+            "",
+            "AF Method A:"
+        )
+        service?.af.orEmpty().forEachIndexed { index, af ->
+            lines += "List ${index + 1} = ${af.replace('.', ',')} MHz"
+        }
+        lines += listOf("", "AF Method B:")
+        service?.afMethodB.orEmpty().entries.forEachIndexed { index, (transmitter, alternatives) ->
+            lines += "List ${index + 1} = $transmitter MHz -> ${
+                alternatives.joinToString(", ") { "${it.replace('.', ',')} MHz" }
+            }"
+        }
+        lines += listOf("", "---/ EON \\---------------------------------------------------------------------", "")
+        (0 until 4).forEach { index ->
+            val eon = service?.eon?.getOrNull(index)
+            val eonPty = eon?.pty?.let { code ->
+                val label = eon.ptyLabel ?: "Unknown"
+                "$label / $label ($code)"
+            }.orEmpty()
+            lines += "EON ${index + 1}:   PI  = ${eon?.pi.orEmpty()}"
+            lines += "         PS  = ${eon?.ps.orEmpty()}"
+            lines += "         TP  = ${eon?.tp?.let { it.asRdsBit().toString() }.orEmpty()}   TA = ${eon?.ta?.let { it.asRdsBit().toString() }.orEmpty()}"
+            lines += "         PTY = $eonPty"
+            lines += ""
+        }
+        lines += listOf("---/ Group Statistics \\--------------------------------------------------------", "", "Group Proportion:")
+        repeat(32) { index ->
+            val groupType = index / 2
+            val version = if (index % 2 == 0) 'A' else 'B'
+            val count = groupCounts.getOrElse(index) { 0L }
+            val proportion = if (totalGroups == 0L) 0.0 else count * 100.0 / totalGroups
+            val percentage = String.format(Locale.ROOT, "%.1f", proportion).replace('.', ',')
+            val countDetails = if (count > 0) "  ($count of $totalGroups)" else ""
+            val groupLabel = groupType.toString()
+            lines += " $groupLabel$version = $percentage %$countDetails"
+        }
+        return lines
+    }
+
+    private fun formatReportText(value: String?): String =
+        value.orEmpty()
+            .replace("\r", "<0D>")
+            .replace("\n", "<0A>")
+            .replace(" ", "_")
+            .take(64)
+            .padEnd(64, '_')
+
+    private fun Boolean.asRdsBit(): Int = if (this) 1 else 0
 
     private fun escapeXmlAttribute(value: String): String = value
         .replace("&", "&amp;")
@@ -814,13 +995,15 @@ class MainViewModel : ViewModel() {
     }
 
     @VisibleForTesting
-    internal class RdsDecoder {
+    internal class RdsDecoder(private val clock: Clock = Clock.systemUTC()) {
         private val services = mutableMapOf<String, RdsServiceState>()
+        private val groupCounts = LongArray(32)
         private val rtPlusAid = 0x4BD7
         private var hasRtPlus = false
 
         fun reset() {
             services.clear()
+            groupCounts.fill(0L)
             hasRtPlus = false
         }
 
@@ -831,6 +1014,7 @@ class MainViewModel : ViewModel() {
             val pi = "%04X".format(words[0])
             val groupType = (words[1] shr 12) and 0xF
             val versionB = (words[1] and 0x0800) != 0
+            groupCounts[groupType * 2 + if (versionB) 1 else 0]++
             val pty = (words[1] shr 5) and 0x1F
             val tp = (words[1] and 0x0400) != 0
             val ta = (words[1] and 0x0010) != 0
@@ -857,6 +1041,8 @@ class MainViewModel : ViewModel() {
             return state
         }
 
+        fun groupCounts(): LongArray = groupCounts.copyOf()
+
         fun snapshots(): List<RdsSnapshot> {
             return services.values.map { state ->
                 RdsSnapshot(
@@ -875,6 +1061,7 @@ class MainViewModel : ViewModel() {
                     afMethodB = state.afMethodBList(),
                     longPs = state.longPsString(),
                     rtPlus = state.rtPlusTags.toList(),
+                    rtPlusRawData = state.rtPlusRawData.toList(),
                     ptyn = state.ptynString(),
                     di = state.diFlags(),
                     eon = state.eonList(),
@@ -884,7 +1071,9 @@ class MainViewModel : ViewModel() {
                     licLanguage = state.lic?.let { licLanguages[it] ?: "Unknown" },
                     tmc = state.tmc,
                     pin = state.pin,
-                    ct = state.ct
+                    ct = state.ct,
+                    ctErrorSeconds = state.ctErrorSeconds,
+                    ctErrorText = state.ctErrorText
                 )
             }.sortedBy { it.pi }
         }
@@ -1164,9 +1353,32 @@ class MainViewModel : ViewModel() {
         )
 
         private fun handleEon(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
-            if (versionB) return
-            val otherPi = "%04X".format(words[2])
-            state.eonPis.add(otherPi)
+            val otherPi = "%04X".format(words[3])
+            val otherService = state.eonServices.getOrPut(otherPi) {
+                RdsServiceState.EonServiceState(otherPi)
+            }
+            otherService.tp = (words[1] and 0x0010) != 0
+
+            if (versionB) {
+                otherService.ta = (words[1] and 0x0008) != 0
+                return
+            }
+
+            when (words[1] and 0x000F) {
+                in 0..3 -> {
+                    val segment = words[1] and 0x0003
+                    val position = segment * 2
+                    val firstChar = mapValidChar(words[2] shr 8) ?: return
+                    val secondChar = mapValidChar(words[2] and 0x00FF) ?: return
+                    otherService.psCharacters[position] = firstChar
+                    otherService.psCharacters[position + 1] = secondChar
+                    otherService.psSegments = otherService.psSegments or (1 shl segment)
+                }
+                13 -> {
+                    otherService.pty = (words[2] shr 11) and 0x1F
+                    otherService.ta = (words[2] and 0x0001) != 0
+                }
+            }
         }
 
         private fun logDiUpdate(pi: String, index: Int, value: Int, words: List<Int>) {
@@ -1179,54 +1391,136 @@ class MainViewModel : ViewModel() {
 
         private fun handleCt(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
             if (versionB) return
-            val mjd = (words[2] shl 15) or (words[3] shr 1)
-            val minute = ((words[3] and 0x01) shl 5) + ((words[2] shr 0) and 0x1F)
-            val hour = (words[3] shr 6) and 0x1F
+            val mjd = ((words[1] and 0x0003) shl 15) or (words[2] shr 1)
+            val hour = ((words[2] and 0x0001) shl 4) or (words[3] shr 12)
+            val minute = (words[3] shr 6) and 0x003F
             val offsetSign = if ((words[3] and 0x20) != 0) -1 else 1
-            val offsetHalfHours = (words[3] shr 0) and 0x1F
+            val offsetHalfHours = words[3] and 0x001F
             val offsetMinutes = offsetHalfHours * 30 * offsetSign
             val date = mjdToDate(mjd) ?: return
             val time = try {
                 java.time.LocalTime.of(hour, minute)
-            } catch (_: Throwable) {
+            } catch (_: java.time.DateTimeException) {
                 return
             }
-            val formatted = "$date ${time.toString().padEnd(5, '0')} (UTC${if (offsetMinutes >= 0) "+" else ""}${offsetMinutes / 60})"
-            state.ct = formatted
+            val broadcastUtcTime = LocalDateTime.of(date, time)
+            val broadcastTime = broadcastUtcTime.toInstant(ZoneOffset.UTC)
+            val localTime = broadcastUtcTime.plusMinutes(offsetMinutes.toLong())
+            val localClockTime = String.format(
+                Locale.ROOT,
+                "%s %02d:%02d",
+                localTime.toLocalDate(),
+                localTime.hour,
+                localTime.minute
+            )
+            val absoluteOffsetMinutes = kotlin.math.abs(offsetMinutes)
+            val offsetText = String.format(
+                Locale.ROOT,
+                "UTC%s%02d:%02d",
+                if (offsetMinutes < 0) "-" else "+",
+                absoluteOffsetMinutes / 60,
+                absoluteOffsetMinutes % 60
+            )
+            state.ct = "$localClockTime ($offsetText)"
+            val actualInstant = clock.instant()
+            val errorSeconds =
+                ((broadcastTime.toEpochMilli() - actualInstant.toEpochMilli()) / 1000.0).roundToLong()
+            state.ctErrorSeconds = errorSeconds
+            state.ctErrorText = formatCtTimeError(broadcastUtcTime, actualInstant, errorSeconds)
+        }
+
+        private fun formatCtTimeError(
+            broadcastUtcTime: LocalDateTime,
+            actualInstant: Instant,
+            errorSeconds: Long
+        ): String {
+            if (kotlin.math.abs(errorSeconds) <= 60) {
+                return String.format(Locale.ROOT, "%+d s", errorSeconds)
+            }
+
+            val actualUtcTime = actualInstant.truncatedTo(ChronoUnit.SECONDS)
+                .atOffset(ZoneOffset.UTC)
+                .toLocalDateTime()
+            var start = if (broadcastUtcTime.isAfter(actualUtcTime)) actualUtcTime else broadcastUtcTime
+            val end = if (broadcastUtcTime.isAfter(actualUtcTime)) broadcastUtcTime else actualUtcTime
+
+            val years = ChronoUnit.YEARS.between(start, end)
+            start = start.plusYears(years)
+            val months = ChronoUnit.MONTHS.between(start, end)
+            start = start.plusMonths(months)
+            val days = ChronoUnit.DAYS.between(start, end)
+            start = start.plusDays(days)
+            val hours = ChronoUnit.HOURS.between(start, end)
+            start = start.plusHours(hours)
+            val minutes = ChronoUnit.MINUTES.between(start, end)
+            start = start.plusMinutes(minutes)
+            val seconds = ChronoUnit.SECONDS.between(start, end)
+            val parts = listOf(
+                years to "year",
+                months to "month",
+                days to "day",
+                hours to "hour",
+                minutes to "minute",
+                seconds to "second"
+            ).filter { it.first > 0 }
+
+            return (if (errorSeconds > 0) "+" else "-") +
+                parts.joinToString(", ") { (value, unit) ->
+                    "$value $unit${if (value == 1L) "" else "s"}"
+                }
         }
 
         private fun handleRtPlus(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
             if (versionB || !hasRtPlus) return
-            val tag1Content = (words[2] shr 12) and 0x0F
-            val tag1Start = (words[2] shr 6) and 0x3F
-            val tag1Len = words[2] and 0x3F
-            val tag2Content = (words[3] shr 12) and 0x0F
-            val tag2Start = (words[3] shr 6) and 0x3F
-            val tag2Len = words[3] and 0x3F
+            val tag1Content = ((words[1] and 0x0007) shl 3) or ((words[2] shr 13) and 0x0007)
+            val tag1Start = (words[2] shr 7) and 0x003F
+            val tag1EncodedLength = (words[2] shr 1) and 0x003F
+            val tag2Content = ((words[2] and 0x0001) shl 5) or ((words[3] shr 11) and 0x001F)
+            val tag2Start = (words[3] shr 5) and 0x003F
+            val tag2EncodedLength = words[3] and 0x001F
+
             state.rtPlusTags.clear()
             listOf(
-                rtPlusLabel(tag1Content, state.rt, tag1Start, tag1Len),
-                rtPlusLabel(tag2Content, state.rt, tag2Start, tag2Len)
+                rtPlusLabel(tag1Content, state.rt, tag1Start, tag1EncodedLength + 1),
+                rtPlusLabel(tag2Content, state.rt, tag2Start, tag2EncodedLength + 1)
             ).forEach { label ->
                 if (label != null) state.rtPlusTags.add(label)
             }
+            state.rtPlusRawData = listOf(
+                tag1Content,
+                tag1Start,
+                tag1EncodedLength,
+                tag2Content,
+                tag2Start,
+                tag2EncodedLength
+            )
         }
 
         private fun rtPlusLabel(contentType: Int, rt: String, start: Int, len: Int): String? {
             if (len <= 0 || start < 0 || start + len > rt.length) return null
             val text = rt.drop(start).take(len).trim()
             if (text.isEmpty()) return null
-            val label = when (contentType) {
-                1 -> "Item.Title"
-                4 -> "Artist"
-                31 -> "Info"
-                32 -> "News"
-                36 -> "Sport"
-                39 -> "Weather"
-                else -> "Tag$contentType"
-            }
-            return "$label: $text"
+            val label = rtPlusContentTypeLabels.getOrElse(contentType) { "Unknown" }
+            if (contentType == 0) return null
+            return "$label = $text"
         }
+
+        private val rtPlusContentTypeLabels = listOf(
+            "Dummy",
+            "Item.Title", "Item.Album", "Item.Tracknumber", "Item.Artist", "Item.Composition",
+            "Item.Movement", "Item.Conductor", "Item.Composer", "Item.Band", "Item.Comment",
+            "Item.Genre", "Info.News", "Info.NewsLocal", "Info.StockMarket", "Info.Sport",
+            "Info.Lottery", "Info.Horoscope", "Info.DailyDiversion", "Info.Health",
+            "Info.Event", "Info.Scene", "Info.Cinema", "Info.TV", "Info.DateTime",
+            "Info.Weather", "Info.Traffic", "Info.Alarm", "Info.Advertisement", "Info.URL",
+            "Info.Other", "StationName.Short", "StationName.Long", "Programme.Now",
+            "Programme.Next", "Programme.Part", "Programme.Host", "Programme.EditorialStaff",
+            "Programme.Frequency", "Programme.Homepage", "Programme.Subchannel",
+            "Phone.Hotline", "Phone.Studio", "Phone.Other", "SMS.Studio", "SMS.Other",
+            "Email.Hotline", "Email.Studio", "Email.Other", "MMS.Other", "Chat",
+            "Chat.Centre", "Vote.Question", "Vote.Centre", "Unknown", "Unknown", "Unknown",
+            "Unknown", "Unknown", "Place", "Appointment", "Identifier", "Purchase", "GetData"
+        )
 
         private fun handleLongPs(state: RdsServiceState, words: List<Int>, versionB: Boolean) {
             if (versionB) return
@@ -1314,16 +1608,37 @@ class MainViewModel : ViewModel() {
         val longPsBytes: MutableList<Byte> = MutableList(32) { ' '.code.toByte() },
         var longPsSegments: Int = 0,
         val rtPlusTags: MutableList<String> = mutableListOf(),
+        var rtPlusRawData: List<Int> = emptyList(),
         var di: List<Int> = listOf(-1, -1, -1, -1),
-        val eonPis: MutableSet<String> = linkedSetOf(),
+        val eonServices: MutableMap<String, EonServiceState> = linkedMapOf(),
         var afMethod: AfMethod? = null,
         var currentAfBHead: String? = null,
         val afMethodBFrequencies: MutableMap<String, MutableSet<String>> = linkedMapOf(),
         var ecc: Int? = null,
         var lic: Int? = null,
         var pin: String? = null,
-        var ct: String? = null
+        var ct: String? = null,
+        var ctErrorSeconds: Long? = null,
+        var ctErrorText: String? = null
     ) {
+        internal data class EonServiceState(
+            val pi: String,
+            val psCharacters: CharArray = CharArray(8) { ' ' },
+            var psSegments: Int = 0,
+            var tp: Boolean? = null,
+            var ta: Boolean? = null,
+            var pty: Int? = null
+        ) {
+            fun snapshot(ptyLabel: String?): EonServiceSnapshot = EonServiceSnapshot(
+                pi = pi,
+                ps = String(psCharacters).takeIf { psSegments == 0x0F },
+                tp = tp,
+                ta = ta,
+                pty = pty,
+                ptyLabel = ptyLabel
+            )
+        }
+
         fun psString(): String? = psCommitted ?: ps.takeIf { it.isNotBlank() }
         fun rtString(): String? = rt.trim().takeIf { it.isNotEmpty() }
         fun rtAString(): String? = rtA.trim().takeIf { it.isNotEmpty() }
@@ -1337,7 +1652,8 @@ class MainViewModel : ViewModel() {
             return String(bytes, Charsets.UTF_8).trimEnd().takeIf { it.isNotBlank() }
         }
         fun ptynString(): String? = ptyn.trim().takeIf { it.isNotEmpty() }
-        fun eonList(): List<String> = eonPis.toList()
+        fun eonList(): List<EonServiceSnapshot> =
+            eonServices.values.map { it.snapshot(it.pty?.let { code -> ptyLabels[code] }) }
         fun diFlags(): List<DiFlag> {
             if (di.none { it >= 0 }) return emptyList()
             val labels = listOf("Dynamic PTY", "Compressed", "Artificial head", "Stereo/Mono")
@@ -1433,16 +1749,28 @@ data class RdsSnapshot(
     val afMethodB: Map<String, List<String>> = emptyMap(),
     val longPs: String? = null,
     val rtPlus: List<String> = emptyList(),
+    val rtPlusRawData: List<Int> = emptyList(),
     val ptyn: String? = null,
     val di: List<DiFlag> = emptyList(),
-    val eon: List<String> = emptyList(),
+    val eon: List<EonServiceSnapshot> = emptyList(),
     val ecc: Int? = null,
     val eccCountry: String? = null,
     val lic: Int? = null,
     val licLanguage: String? = null,
     val tmc: Boolean = false,
     val pin: String? = null,
-    val ct: String? = null
+    val ct: String? = null,
+    val ctErrorSeconds: Long? = null,
+    val ctErrorText: String? = null
+)
+
+data class EonServiceSnapshot(
+    val pi: String,
+    val ps: String?,
+    val tp: Boolean?,
+    val ta: Boolean?,
+    val pty: Int?,
+    val ptyLabel: String?
 )
 
 data class DiFlag(val label: String, val value: String)

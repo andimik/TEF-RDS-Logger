@@ -1,5 +1,9 @@
 package org.fmdx.rdslogger
 
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +11,99 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RdsDecoderTest {
+
+    @Test
+    fun rtPlusDecodesBothTagsAndRawTagFields() {
+        val decoder = MainViewModel.RdsDecoder()
+        val radiotext = ("Pecchia e Damiani" + "   " +
+            "Davide Damiani e Federico Pecchia ").padEnd(64)
+        assertEquals(17, "Pecchia e Damiani".length)
+        assertEquals(34, "Davide Damiani e Federico Pecchia ".length)
+
+        decoder.ingest(buildGroup(3, blockB = (3 shl 12) or 22, blockD = 0x4BD7))
+        radiotext.chunked(4).forEachIndexed { segment, text ->
+            decoder.ingest(
+                buildGroup(
+                    groupType = 2,
+                    blockB = (2 shl 12) or segment,
+                    blockC = (text[0].code shl 8) or text[1].code,
+                    blockD = (text[2].code shl 8) or text[3].code
+                )
+            )
+        }
+
+        val contentType1 = 4
+        val start1 = 20
+        val encodedLength1 = 33
+        val contentType2 = 1
+        val start2 = 0
+        val encodedLength2 = 16
+        val blockB = (11 shl 12) or (contentType1 shr 3) or 0x0008
+        val blockC = ((contentType1 and 0x7) shl 13) or
+            (start1 shl 7) or
+            (encodedLength1 shl 1) or
+            (contentType2 shr 5)
+        val blockD = ((contentType2 and 0x1F) shl 11) or
+            (start2 shl 5) or
+            encodedLength2
+        decoder.ingest(buildGroup(11, blockB, blockC, blockD))
+
+        val snapshot = decoder.snapshots().single()
+        assertEquals(
+            listOf(
+                "Item.Artist = Davide Damiani e Federico Pecchia",
+                "Item.Title = Pecchia e Damiani"
+            ),
+            snapshot.rtPlus
+        )
+        assertEquals(listOf(4, 20, 33, 1, 0, 16), snapshot.rtPlusRawData)
+    }
+
+    @Test
+    fun ctDecodesDateTimeOffsetAndMeasuresErrorAgainstDeviceClock() {
+        val deviceClock = Clock.fixed(
+            Instant.parse("2025-02-09T07:04:20Z"),
+            ZoneOffset.UTC
+        )
+        val decoder = MainViewModel.RdsDecoder(deviceClock)
+        val mjd = LocalDate.of(2025, 2, 9).toEpochDay() + 40_587
+        val hour = 7
+        val minute = 4
+        val offsetHalfHours = 11
+        val blockB = (4 shl 12) or ((mjd.toInt() shr 15) and 0x3)
+        val blockC = ((mjd.toInt() and 0x7FFF) shl 1) or (hour shr 4)
+        val blockD =
+            ((hour and 0xF) shl 12) or (minute shl 6) or offsetHalfHours
+
+        decoder.ingest(buildGroup(4, blockB, blockC, blockD))
+
+        val snapshot = decoder.snapshots().single()
+        assertEquals("2025-02-09 12:34 (UTC+05:30)", snapshot.ct)
+        assertEquals(-20L, snapshot.ctErrorSeconds)
+        assertEquals("-20 s", snapshot.ctErrorText)
+    }
+
+    @Test
+    fun ctErrorOverOneMinuteUsesCalendarDurationUnits() {
+        val deviceClock = Clock.fixed(
+            Instant.parse("2020-01-01T00:00:00Z"),
+            ZoneOffset.UTC
+        )
+        val decoder = MainViewModel.RdsDecoder(deviceClock)
+        val mjd = LocalDate.of(2022, 3, 4).toEpochDay() + 40_587
+        val hour = 5
+        val minute = 6
+        val blockB = (4 shl 12) or ((mjd.toInt() shr 15) and 0x3)
+        val blockC = ((mjd.toInt() and 0x7FFF) shl 1) or (hour shr 4)
+        val blockD = ((hour and 0xF) shl 12) or (minute shl 6)
+
+        decoder.ingest(buildGroup(4, blockB, blockC, blockD))
+
+        assertEquals(
+            "+2 years, 2 months, 3 days, 5 hours, 6 minutes",
+            decoder.snapshots().single().ctErrorText
+        )
+    }
 
     @Test
     fun psComesFromBlockDOnly() {
@@ -111,6 +208,56 @@ class RdsDecoderTest {
         val snapshot = decoder.snapshots().single()
         assertEquals(0x09, snapshot.lic)
         assertEquals("English", snapshot.licLanguage)
+    }
+
+    @Test
+    fun eonDecodesOtherNetworkPiPsTpTaAndPty() {
+        val decoder = MainViewModel.RdsDecoder()
+        val otherPi = 0x9201
+        val psSegments = listOf(0x5445, 0x5354, 0x4E41, 0x4D45)
+        psSegments.forEachIndexed { segment, blockC ->
+            decoder.ingest(
+                buildGroup(
+                    groupType = 14,
+                    blockB = (14 shl 12) or 0x10 or segment,
+                    blockC = blockC,
+                    blockD = otherPi
+                )
+            )
+        }
+        decoder.ingest(
+            buildGroup(
+                groupType = 14,
+                blockB = (14 shl 12) or 0x10 or 13,
+                blockC = (5 shl 11) or 1,
+                blockD = otherPi
+            )
+        )
+
+        val otherService = decoder.snapshots().single().eon.single()
+        assertEquals("9201", otherService.pi)
+        assertEquals("TESTNAME", otherService.ps)
+        assertEquals(true, otherService.tp)
+        assertEquals(true, otherService.ta)
+        assertEquals(5, otherService.pty)
+        assertEquals("Education", otherService.ptyLabel)
+    }
+
+    @Test
+    fun eonGroup14BDecodesOtherNetworkTrafficFlags() {
+        val decoder = MainViewModel.RdsDecoder()
+        decoder.ingest(
+            buildGroup(
+                groupType = 14,
+                blockB = (14 shl 12) or 0x0800 or 0x10 or 0x08,
+                blockD = 0x9201
+            )
+        )
+
+        val otherService = decoder.snapshots().single().eon.single()
+        assertEquals("9201", otherService.pi)
+        assertEquals(true, otherService.tp)
+        assertEquals(true, otherService.ta)
     }
 
     @Test

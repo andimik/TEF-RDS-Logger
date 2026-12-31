@@ -37,6 +37,18 @@ class MainViewModelTest {
     }
 
     @Test
+    fun buildFileName_skipsFramesWithInvalidPiBlocks() {
+        val fileName = viewModel.buildFileName(
+            listOf(
+                "---- 3C4D 5E6F 7A7B @2024/10/08 12:00:00",
+                "9203 3C4D 5E6F 7A7B @2024/10/08 12:00:01"
+            )
+        )
+
+        assertTrue("Expected first valid PI prefix", Regex("^9203_\\d{8}_\\d{6}\\.spy$").matches(fileName))
+    }
+
+    @Test
     fun buildFileName_fallsBackToRdsWhenPrefixInvalid() {
         val fileName = viewModel.buildFileName(listOf("--- invalid"))
 
@@ -88,6 +100,62 @@ class MainViewModelTest {
             """<recorder="TEF-RDS-Logger v${BuildConfig.VERSION_NAME}" date="2024-10-08" time="09-19-52" source="1" name="A&amp;B&quot;&lt;" location="Town" notes="Line 1&#10;Line 2" frequency="87,6">""",
             header
         )
+    }
+
+    @Test
+    fun buildSpyReport_formatsDecodedStationAndGroupStatistics() {
+        val service = RdsSnapshot(
+            pi = "9203",
+            ps = "TEST",
+            rt = "Hello",
+            pty = 1,
+            ptyLabel = "News",
+            tp = true,
+            ta = false,
+            ms = true,
+            af = listOf("87.5"),
+            rtPlus = listOf(
+                "Item.Artist = Davide Damiani e Federico Pecchia",
+                "Item.Title = Pecchia e Damiani"
+            ),
+            rtPlusRawData = listOf(4, 20, 33, 1, 0, 16),
+            ct = "2025-02-09 12:34 (UTC+05:30)",
+            ctErrorSeconds = -20,
+            ctErrorText = "-20 s"
+        )
+        val groupCounts = LongArray(32).apply {
+            this[0] = 3
+            this[5] = 1
+        }
+        val createdAt = ZonedDateTime.of(2025, 2, 9, 15, 30, 57, 0, ZoneOffset.UTC)
+
+        val report = viewModel.buildSpyReport(
+            metadata = SaveMetadata(frequency = "106.0"),
+            service = service,
+            groupCounts = groupCounts,
+            receivedBlockCount = 40,
+            errorBlockCount = 2,
+            createdAt = createdAt,
+            receivedSince = "2025/02/09 15:28:45"
+        )
+
+        assertTrue(report.contains("Frequency       : 106,0 MHz"))
+        assertTrue(report.contains("PI   = 9203"))
+        assertTrue(report.contains("Best BER        : not available (not provided by receiver)"))
+        assertTrue(report.contains("CRC block errors: 5,0% (2 of 40 blocks)"))
+        assertTrue(report.contains("Clock Time = 2025-02-09 12:34 (UTC+05:30)"))
+        assertTrue(report.contains("Time Error = -20 s"))
+        assertTrue(report.contains("Tag 1    = Item.Artist = Davide Damiani e Federico Pecchia"))
+        assertTrue(report.contains("Tag 2    = Item.Title = Pecchia e Damiani"))
+        assertTrue(report.contains("Raw Data = 4,20,33,1,0,16"))
+        assertTrue(report.contains(" 0A = 75,0 %  (3 of 4)"))
+        assertTrue(report.contains(" 2B = 25,0 %  (1 of 4)"))
+        assertTrue(report.contains(" 10A = 0,0 %"))
+    }
+
+    @Test
+    fun reportFileName_keepsSpyBasenameAndChangesExtension() {
+        assertEquals("9203_-_2025-02-09_15-30-51.txt", viewModel.reportFileName("9203_-_2025-02-09_15-30-51.spy"))
     }
 
     @Test
