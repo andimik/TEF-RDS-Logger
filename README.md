@@ -1,6 +1,6 @@
 # TEF RDS Logger
 
-Android Compose app for capturing and decoding RDS Spy frames from TEF6686_ESP32 Wi‑Fi receivers (TCP 7373) and saving them to `.spy` logs.
+Android Compose app for capturing and decoding RDS Spy frames from TEF6686_ESP32 Wi‑Fi receivers (TCP 7373), saving `.spy` logs, and generating matching RDS Spy-style `.txt` reports.
 
 Based on some initial code and idea from Andreas Mikula. 
 
@@ -19,7 +19,7 @@ Based on some initial code and idea from Andreas Mikula.
 1) Launch the app on the same Wi-Fi network as the TEF6686_ESP32 receiver. The app listens for five seconds for TEF logbook broadcasts on UDP port 9100 and fills in the receiver IP when it discovers one. If multiple receivers broadcast, choose one from the popup.
 2) Tap **Start** to begin capturing over TCP port 7373. If discovery does not find the receiver, enter its IP manually before tapping **Start**.
 3) Switch to **Capture** to view incoming hex blocks and **Decode** for parsed services.  
-4) Stop capture, then tap **Save**, enter the log's user name, town, optional notes, and frequency in MHz, and confirm to write a timestamped `.spy` log and matching `.txt` RDS Spy-style report in `Download/TEF RDS Logger`. The report summarizes the decoded program, radiotext, frequencies, EON, and group proportions; it also compares decoded RDS clock time with the device clock when CT data is available. CT has one-minute resolution, so the reported time error can vary by up to about one minute even when both clocks agree. Errors over 60 seconds are formatted with calendar years, months, days, and smaller units as needed. BER is reported as unavailable because the receiver stream does not provide it. These metadata fields are prefilled from the previous save and can be changed for each file. Tap **Open logs folder** to open that folder in the file manager, or **Load .spy files** to choose a `.spy` file from the app's logs folder.
+4) Stop capture, then tap **Save**, enter the log's user name, town, optional notes, and frequency in MHz, and confirm to write a timestamped `.spy` log and matching `.txt` RDS Spy-style report in `Download/TEF RDS Logger`. The report summarizes the decoded program, radiotext and RT+ tags (including raw tag fields), frequencies, EON, and group proportions with decimal group labels. It also compares decoded RDS clock time with the device clock when CT data is available; a positive time error means the broadcast clock is ahead, and a negative error means it is behind. CT has one-minute resolution, so the reported time error can vary by up to about one minute even when both clocks agree. Errors over 60 seconds are formatted with calendar years, months, days, and smaller units as needed. BER is reported as unavailable because the receiver stream does not provide it. These metadata fields are prefilled from the previous save and can be changed for each file. Tap **Open logs folder** to open that folder in the file manager, or **Load .spy files** to choose a `.spy` file from the app's logs folder.
 5) Loaded logs decode in the app at **1x speed** by default. Use **Pause/Play** and the four-stage slider to choose **0.5x**, **1x**, **2x**, or **Load all** (decode the complete file without waiting). 1x matches live speed (**1,187.5 bit/s**, about 88 ms per 104-bit group).
 
 ## Logging behavior
