@@ -15,6 +15,9 @@ Based on some initial code and idea from Andreas Mikula.
 ./gradlew :app:assembleDebug # produces app/build/outputs/apk/debug/app-debug.apk
 ```
 
+## Releases
+Each successful build on `main` is published as a GitHub Release. Download the versioned release APK from the repository's [Releases](https://github.com/andimik/TEF-RDS-Logger/releases) page; release tags include the app version and Actions build number.
+
 ## Usage
 1) Launch the app on the same Wi-Fi network as the TEF6686_ESP32 receiver. The app listens for five seconds for TEF logbook broadcasts on UDP port 9100 and fills in the receiver IP when it discovers one. If multiple receivers broadcast, choose one from the popup.
 2) Tap **Start** to begin capturing over TCP port 7373. If discovery does not find the receiver, enter its IP manually before tapping **Start**.
